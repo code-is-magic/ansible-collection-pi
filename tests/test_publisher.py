@@ -44,7 +44,7 @@ class Publisher(unittest.TestCase):
         self.assertEqual(publish(NOW), "published")
         meta = self.out.stat()
         data = json.loads(self.out.read_text())
-        self.assertEqual(set(data), {"completed_at","latency_ms","upload_mbps","download_mbps"})
+        self.assertEqual(set(data), {"completed_at", "latency_ms", "upload_mbps", "download_mbps"})
         self.assertEqual(data["completed_at"], json.loads(expected.read_text())["completed_at"])
         self.assertEqual(meta.st_mode & 0o777, 0o644)
         expected.unlink()

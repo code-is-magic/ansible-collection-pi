@@ -337,7 +337,7 @@
   "R2": {
     "category": "System",
     "title": "Reboot request",
-    "purpose": "Checks Debian’s reboot marker and package count.",
+    "purpose": "Checks Debian\u2019s reboot marker and package count.",
     "interpretation": "No marker does not prove that every update is active.",
     "action": "Review the request manually. The check never restarts the Pi.",
     "command": "sudo /usr/local/sbin/demo-report",
@@ -519,7 +519,7 @@
   "R21": {
     "category": "Network",
     "title": "Default route changes",
-    "purpose": "Tracks changes to the Pi’s selected interface and route.",
+    "purpose": "Tracks changes to the Pi\u2019s selected interface and route.",
     "interpretation": "A cable connection can shift traffic without changing the tailnet identity.",
     "action": "Check route changes around a gap before diagnosing an outage.",
     "command": "sudo /usr/local/sbin/demo-history events --limit 20",
@@ -532,7 +532,7 @@
   "R22": {
     "category": "Network",
     "title": "Congestion clues",
-    "purpose": "Compares gateway delay with the Pi’s traffic and Wi-Fi retry discards.",
+    "purpose": "Compares gateway delay with the Pi\u2019s traffic and Wi-Fi retry discards.",
     "interpretation": "Correlation is not proof of congestion. Other household devices are not measured.",
     "action": "Compare busy and quiet periods with the same interface.",
     "command": "sudo /usr/local/sbin/demo-history summary --hours 24",
@@ -727,7 +727,7 @@
     "title": "Diagnostic summary",
     "purpose": "Builds a redacted support summary locally from the loaded dashboard. Open Diagnostic summary on Overview or Maintenance.",
     "interpretation": "Only predefined check labels, UTC times, measured status, probe loss and numeric tool versions are included. Copying is optional.",
-    "action": "Review the preview before sharing. If automatic copying is unavailable, select the text and use your device’s copy command. The local terminal report is more detailed and should stay private.",
+    "action": "Review the preview before sharing. If automatic copying is unavailable, select the text and use your device\u2019s copy command. The local terminal report is more detailed and should stay private.",
     "retention": "No dashboard storage. Clipboard history is managed by your device.",
     "command": "sudo /usr/local/sbin/demo-report",
     "dependencies": [
@@ -897,7 +897,7 @@
     "category": "Network",
     "title": "Help at home",
     "purpose": "When someone texts about the internet, open Overview → Help at home. Only you need the dashboard.",
-    "interpretation": "Now uses a check at most three minutes old. The other choices look for a reading within four minutes of the requested time. This cannot diagnose someone else’s device.",
+    "interpretation": "Now uses a check at most three minutes old. The other choices look for a reading within four minutes of the requested time. This cannot diagnose someone else\u2019s device.",
     "action": "Choose a time, read the result and adapt the suggested question. Nothing is sent. The command checks the history timer only.",
     "retention": "No message history. Edits survive status refreshes in this view only. Leaving clears your reply.",
     "command": "systemctl status demo-history.timer --no-pager",

@@ -2,6 +2,10 @@
 
 An Ansible collection for a Raspberry Pi 4 running Debian 13 on ARM64. Its 26 roles cover administrator workspaces, container tooling, device health, network observations, maintenance and a read-only dashboard. The included controller lab uses synthetic settings and a disabled inventory transport. The default site play checks identity and health on a configured system.
 
+## Project and template checks
+
+**T0 Fleet tooling.** This project uses template-core v2.8.0 with its Ansible stack and existing root collection layout. [REPO.md](REPO.md) indexes project directories. [Template documentation](docs/template/README.md) covers its tooling. The [project overlay](project.mk) keeps the Ansible and controller checks separate. See [adoption notes](docs/collection-layout.md) before running the template gate.
+
 ## Build and test
 
 Use Git, Python 3.14, uv, Make, curl, xz and Node 24 with npm. Run these commands from a Git checkout. Dependency installation needs registry access unless project caches are warm.
@@ -12,7 +16,7 @@ make ci
 make collection-release
 ```
 
-**T1 Project gate.** `make ci` builds the collection from tracked source files, installs it locally under .collections and checks its installed contents. It loads all 26 roles by fully qualified name outside the project, executes the two filters, runs the Ansible compile sanity check, parses the example playbooks and runs the Python, dashboard, release and Molecule tests. The component targets are `make check` and `make molecule`. The latter runs two offline scenarios covering two workspace targets and a client release preflight.
+**T1 Project gate.** `make ci` builds the collection from tracked source files, installs it locally under .collections and checks its installed contents. It loads all 26 roles by fully qualified name outside the project, executes the two filters, runs the Ansible compile sanity check, parses the example playbooks and runs the Python, dashboard, release and Molecule tests. The component targets are `make controller-check` and `make molecule`. The latter runs two offline scenarios covering two workspace targets and a client release preflight.
 
 **T2 Routing integration.** `make check-full` includes a local ARM64 Docker Compose test with no published ports. It requires the two exact images in [the proxy definition](roles/pi_proxy/files/compose.yml) and python:3.13-slim already present on the local Docker engine. The standard hosted job explicitly skips this machine-specific fixture.
 

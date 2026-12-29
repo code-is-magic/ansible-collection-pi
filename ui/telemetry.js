@@ -40,7 +40,7 @@ export function storage(data,list) {
   const entries=buckets.map(([key,title])=>[title,size(s[key+'_bytes'])])
   return `<div class="pair">${list('Root storage',[[`<b>Total used</b>`,size(s.root_used_bytes)],...entries],guideLink('F13','Guide'))}
     <section class="panel survey"><h2>Docker images</h2><b>${size(s.images_bytes)}</b>
-    <p>Docker counts shared image layers once. Image storage overlaps “Other” and is excluded from the breakdown total.</p>
+    <p>Docker counts shared image layers once. Image storage overlaps \u201cOther\u201d and is excluded from the breakdown total.</p>
     <p class="note">${freshness(s.ts,data.ts,129600)} · Survey ${time(s.ts,true)}</p></section></div>`
 }
 

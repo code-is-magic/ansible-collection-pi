@@ -48,6 +48,7 @@
     mode: '0700'
 
 - name: Stage the candidate collector separately from the live program
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item.src, rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: "{{ item.dest }}"
@@ -59,7 +60,7 @@
     - {src: demo-ui-data, dest: /var/lib/demo-release/candidate, mode: '0600'}
     - {src: demo-release, dest: /usr/local/sbin/demo-release, mode: '0700'}
     - {src: demo-ui, dest: /usr/local/sbin/demo-ui, mode: '0755'}
-  register: ui_programs
+  register: pi_ui_programs
 
 - name: Install the deployment scope allowlist
   ansible.builtin.copy:
@@ -71,6 +72,7 @@
     validate: /usr/bin/python3 -m json.tool %s
 
 - name: Install socket activation and sandbox units
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: "/etc/systemd/system/{{ item }}"
@@ -83,7 +85,7 @@
     - demo-ui.socket
     - demo-ui.service
     - demo-release-recover.service
-  register: ui_units
+  register: pi_ui_units
 
 - name: Check installed services and sockets
   ansible.builtin.command: systemd-analyze verify demo-ui-data.socket demo-ui-data@.service demo-ui.socket demo-ui.service demo-release-recover.service
@@ -93,7 +95,8 @@
 - name: Reload dashboard unit definitions
   ansible.builtin.systemd_service:
     daemon_reload: true
-  when: ui_units.changed
+  # Load immediately before dependent tasks without flushing unrelated handlers.
+  when: pi_ui_units.changed  # noqa: no-handler
 
 - name: Restore interrupted transactions before dashboard workers start at boot
   ansible.builtin.systemd_service:
@@ -101,28 +104,30 @@
     enabled: true
 
 - name: Determine whether the proxy owns the external listener
-  ansible.builtin.command: systemctl is-enabled demo-edge.socket
-  register: ui_edge
+  # Read the exact systemd result without changing the unit.
+  ansible.builtin.command: systemctl is-enabled demo-edge.socket  # noqa: command-instead-of-module
+  register: pi_ui_edge
   changed_when: false
   check_mode: false
-  failed_when: ui_edge.stdout not in ['enabled', 'disabled', 'not-found']
+  failed_when: pi_ui_edge.stdout not in ['enabled', 'disabled', 'not-found']
 
 - name: Select the active dashboard transport
   ansible.builtin.set_fact:
-    ui_transport: "{{ 'demo-ui-backend' if ui_edge.stdout == 'enabled' else 'demo-ui' }}"
+    pi_ui_transport: "{{ 'demo-ui-backend' if pi_ui_edge.stdout == 'enabled' else 'demo-ui' }}"
 
 - name: Let changed HTTP code reload on demand
   ansible.builtin.systemd_service:
-    name: "{{ ui_transport }}.service"
+    name: "{{ pi_ui_transport }}.service"
     state: stopped
-  when: ui_programs.results[2].changed
+  # Reload on demand before validating the new release.
+  when: pi_ui_programs.results[2].changed  # noqa: no-handler
 
 - name: Enable the data socket and active dashboard transport
   ansible.builtin.systemd_service:
     name: "{{ item }}"
     enabled: true
     state: started
-  loop: [demo-ui-data.socket, "{{ ui_transport }}.socket"]
+  loop: [demo-ui-data.socket, "{{ pi_ui_transport }}.socket"]
 
 - name: Preserve the last verified release and check the candidate locally
   ansible.builtin.command:
@@ -131,12 +136,12 @@
       - begin
       - "{{ ui_release }}"
       - "{{ hostvars['localhost'].ui_revision.stdout }}"
-  register: ui_transaction
-  changed_when: ui_transaction.stdout == 'pending'
+  register: pi_ui_transaction
+  changed_when: pi_ui_transaction.stdout == 'pending'
   timeout: 100
 
 - name: Validate the newly staged pair from the controller
-  when: ui_transaction.stdout == 'pending'
+  when: pi_ui_transaction.stdout == 'pending'
   block:
     - name: Confirm the actual tailnet dashboard status before accepting the release
       delegate_to: localhost
@@ -148,11 +153,11 @@
         use_proxy: false
         follow_redirects: none
         timeout: 12
-      register: ui_remote
+      register: pi_ui_remote
       no_log: true
       failed_when: >-
-        ui_remote.status != 200 or ui_remote.json.release != ui_release or
-        ui_remote.json.errors | length > 0 or not ui_remote.json.report or not ui_remote.json.timers
+        pi_ui_remote.status != 200 or pi_ui_remote.json.release != ui_release or
+        pi_ui_remote.json.errors | length > 0 or not pi_ui_remote.json.report or not pi_ui_remote.json.timers
 
     - name: Confirm the pair and record the successful UI change once
       ansible.builtin.command: /usr/local/sbin/demo-release confirm

@@ -2,7 +2,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.client import HTTPConnection
 from pathlib import Path
-from payload_fixture import run_payload
+from payload_fixture import TARGET, run_payload
+from ipaddress import IPv4Address
 import socket
 import tempfile
 import threading
@@ -37,8 +38,8 @@ class Dashboard(unittest.TestCase):
         self.addCleanup(self.server.server_close)
 
     def start(self):
-        self.assertFalse(self.server.verify_request(None, ("192.168.0.1", 80)))
-        self.assertTrue(self.server.verify_request(None, ("100.91.8.3", 80)))
+        self.assertFalse(self.server.verify_request(None, (TARGET["bridge_gateway"], 80)))
+        self.assertTrue(self.server.verify_request(None, (str(IPv4Address(TARGET["tailnet_ipv4"]) + 1), 80)))
         self.server.verify_request = lambda request, address: True
         self.assertEqual(self.server.timeout, 90)
         self.server.timeout = 0.3
@@ -64,7 +65,7 @@ class Dashboard(unittest.TestCase):
     def test_site_and_idle_exit(self):
         worker = self.start()
         self.assertEqual(self.fetch("/", "fixture-pi.mesh.example.org:80"), (200, b"dashboard"))
-        self.assertEqual(self.fetch("/assets/main-1.js", "100.91.8.9"), (200, b"main"))
+        self.assertEqual(self.fetch("/assets/main-1.js", TARGET["tailnet_ipv4"]), (200, b"main"))
         self.assertEqual(self.fetch("/", method="HEAD"), (200, b""))
         worker.join(2)
         self.assertFalse(worker.is_alive())
@@ -81,6 +82,7 @@ class Dashboard(unittest.TestCase):
 
     def test_coalesced_requests_and_failure(self):
         self.start()
+
         def slow():
             time.sleep(0.08)
             return b'{"ts":123}'
@@ -102,6 +104,7 @@ class Dashboard(unittest.TestCase):
         with socket.socket(socket.AF_UNIX) as listener, patch.dict(GLOBALS, SOCKET=address):
             listener.bind(address)
             listener.listen()
+
             def deliver(body):
                 with listener.accept()[0] as connection:
                     connection.sendall(body)

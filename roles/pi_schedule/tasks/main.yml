@@ -54,6 +54,7 @@
   changed_when: false
 
 - name: Install local history collector and reader
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-history', rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: /usr/local/sbin/demo-history
@@ -62,6 +63,7 @@
   when: "'history' in pi_schedule_active"
 
 - name: Install history and speed-test service definitions
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-' ~ item ~ '.service', rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: "/etc/systemd/system/demo-{{ item }}.service"
@@ -75,7 +77,7 @@
     dest: "/etc/systemd/system/demo-{{ item }}.timer"
     mode: '0644'
   loop: "{{ pi_schedule_active }}"
-  register: timers
+  register: pi_schedule_timers
 
 - name: Load installed definitions without restarting running services
   ansible.builtin.systemd_service:
@@ -91,7 +93,7 @@
     name: "demo-{{ item.item }}.timer"
     enabled: true
     state: "{{ 'restarted' if item.changed else 'started' }}"
-  loop: "{{ timers.results }}"
+  loop: "{{ pi_schedule_timers.results }}"
   loop_control:
     label: "{{ item.item }}"
 

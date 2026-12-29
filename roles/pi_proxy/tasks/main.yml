@@ -52,6 +52,7 @@
     mode: '0755'
 
 - name: Stage locked Compose configuration
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: "/etc/demo-proxy/{{ item }}"
@@ -59,37 +60,38 @@
     group: root
     mode: '0644'
   loop: [compose.yml, traefik.yml, routes.yml, nginx.conf]
-  register: proxy_config
+  register: pi_proxy_config
 
 - name: Validate Compose and list only the two pinned images
   ansible.builtin.command:
     chdir: /etc/demo-proxy
     argv: [docker, compose, -p, demo-proxy, -f, compose.yml, config, --images]
-  register: proxy_images
+  register: pi_proxy_images
   changed_when: false
-  failed_when: proxy_images.rc != 0 or proxy_images.stdout_lines | length != 2
+  failed_when: pi_proxy_images.rc != 0 or pi_proxy_images.stdout_lines | length != 2
 
 - name: Check for each exact pinned ARM64 manifest
   ansible.builtin.command:
     argv: [docker, image, inspect, --format, '{% raw %}{{.Architecture}}{% endraw %}', "{{ item }}"]
-  loop: "{{ proxy_images.stdout_lines }}"
-  register: proxy_available
+  loop: "{{ pi_proxy_images.stdout_lines }}"
+  register: pi_proxy_available
   changed_when: false
   failed_when: >-
-    (proxy_available.rc == 0 and proxy_available.stdout != 'arm64') or
-    (proxy_available.rc != 0 and 'No such image' not in proxy_available.stderr
-     and 'No such object' not in proxy_available.stderr)
+    (pi_proxy_available.rc == 0 and pi_proxy_available.stdout != 'arm64') or
+    (pi_proxy_available.rc != 0 and 'No such image' not in pi_proxy_available.stderr
+     and 'No such object' not in pi_proxy_available.stderr)
 
 - name: Pull missing pinned ARM64 images once before enabling startup
   ansible.builtin.command:
     argv: [docker, pull, --platform, linux/arm64, "{{ item.item }}"]
-  loop: "{{ proxy_available.results }}"
+  loop: "{{ pi_proxy_available.results }}"
   when: item.rc != 0
   changed_when: true
   loop_control:
     label: "{{ item.item }}"
 
 - name: Install private systemd units
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: "/etc/systemd/system/{{ item }}"
@@ -97,7 +99,7 @@
     group: root
     mode: '0644'
   loop: [demo-exporter-backend.socket, demo-exporter-backend.service, demo-proxy.service]
-  register: proxy_units
+  register: pi_proxy_units
 
 - name: Verify the private relay and Compose units
   ansible.builtin.command: systemd-analyze verify demo-exporter-backend.socket demo-exporter-backend.service demo-proxy.service
@@ -106,7 +108,7 @@
 - name: Start the private project with no published port
   ansible.builtin.systemd_service:
     name: demo-proxy.service
-    state: "{{ 'restarted' if proxy_config.changed or proxy_units.changed else 'started' }}"
+    state: "{{ 'restarted' if pi_proxy_config.changed or pi_proxy_units.changed else 'started' }}"
     enabled: true
     daemon_reload: true
 
@@ -114,8 +116,8 @@
   ansible.builtin.command:
     argv: [/usr/bin/python3, -I, '-']
     stdin: "{{ lookup('ansible.builtin.file', role_path ~ '/files/check.py', rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
-  register: proxy_ready
-  until: proxy_ready.rc == 0
+  register: pi_proxy_ready
+  until: pi_proxy_ready.rc == 0
   retries: 5
   delay: 3
   changed_when: false

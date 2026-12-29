@@ -9,11 +9,13 @@
       - ansible_facts.distribution_release == pi_target.release
 
 - name: Require the existing history cadence
-  ansible.builtin.command: systemctl is-enabled demo-history.timer
+  # Read the exact systemd result without changing the unit.
+  ansible.builtin.command: systemctl is-enabled demo-history.timer  # noqa: command-instead-of-module
   changed_when: false
   check_mode: false
 
 - name: Install the read-only observer
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-resilience', rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: /usr/local/sbin/demo-resilience
@@ -38,12 +40,13 @@
     group: root
     mode: '0644'
   loop: [demo-resilience.service, demo-history.service.d/resilience.conf]
-  register: resilience_units
+  register: pi_resilience_units
 
 - name: Load definitions without triggering jobs
   ansible.builtin.systemd_service:
     daemon_reload: true
-  when: resilience_units.changed
+  # Load immediately before dependent tasks without flushing unrelated handlers.
+  when: pi_resilience_units.changed  # noqa: no-handler
 
 - name: Verify both definitions without starting them
   ansible.builtin.command: systemd-analyze verify demo-resilience.service demo-history.service

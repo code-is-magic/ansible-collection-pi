@@ -10,7 +10,8 @@
       - pi_schedule | length <= 24
 
 - name: Require the existing health timer
-  ansible.builtin.command: systemctl is-enabled demo-health.timer
+  # Read the exact systemd result without changing the unit.
+  ansible.builtin.command: systemctl is-enabled demo-health.timer  # noqa: command-instead-of-module
   changed_when: false
   check_mode: false
 
@@ -35,6 +36,7 @@
     group: root
 
 - name: Install bounded local observer
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-telemetry', rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: /usr/local/sbin/demo-telemetry
@@ -51,12 +53,13 @@
     group: root
     mode: '0644'
   loop: [demo-telemetry.service, demo-health.service.d/telemetry.conf]
-  register: telemetry_units
+  register: pi_telemetry_units
 
 - name: Read units without restarting health or changing schedules
   ansible.builtin.systemd_service:
     daemon_reload: true
-  when: telemetry_units.changed
+  # Load immediately before dependent tasks without flushing unrelated handlers.
+  when: pi_telemetry_units.changed  # noqa: no-handler
 
 - name: Verify the new observer and its trigger
   ansible.builtin.command: systemd-analyze verify demo-telemetry.service demo-health.service

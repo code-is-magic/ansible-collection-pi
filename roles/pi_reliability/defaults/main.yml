@@ -1,2 +1,3 @@
 ---
-demo_sd_daily_gib: 2
+# Keep the original operator input stable across upgrades.
+demo_sd_daily_gib: 2  # noqa: var-naming[no-role-prefix]

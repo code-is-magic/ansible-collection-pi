@@ -1,0 +1,10 @@
+---
+# Seeded by template-core: yours.
+profile: production
+offline: true
+exclude_paths:
+  - dist/
+# These two files are included by Molecule plays and must be checked as their actual input types.
+kinds:
+  - tasks: "molecule/client/reject.yml"
+  - vars: "molecule/workspace/fixtures.yml"

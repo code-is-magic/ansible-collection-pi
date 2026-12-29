@@ -21,7 +21,7 @@ def inspect(card: str, size: int) -> tuple:
     internal = info.get('Internal')
     if not (all(info.get(k) is True for k in ('WholeDisk', 'Removable', 'WritableMedia'))
             and info.get('DeviceIdentifier') == card and info.get('DeviceNode') == '/dev/' + card
-            and type(capacity) is int and capacity >= size
+            and isinstance(capacity, int) and not isinstance(capacity, bool) and capacity >= size
             and (internal is False or internal is True and protocol == 'Secure Digital')
             and card in disks.get('WholeDisks', []) and info.get('MediaName')):
         raise SystemExit('Expected a writable removable physical card large enough for image')
@@ -57,7 +57,7 @@ def flash(card: str):
         for attempt in range(4):
             if inspect(card, size) != device:
                 raise SystemExit('Card changed during readback')
-            if subprocess.run(['diskutil', 'unmountDisk', card]).returncode == 0:
+            if subprocess.run(['diskutil', 'unmountDisk', card], check=False).returncode == 0:
                 break
             time.sleep(2)
         else:

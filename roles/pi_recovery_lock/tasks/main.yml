@@ -12,33 +12,34 @@
     path: /etc/demo-pi
     follow: false
     get_checksum: false
-  register: lock_path
+  register: pi_recovery_lock_path
 
 - name: Require an intact root-owned recovery directory
   ansible.builtin.assert:
     that:
-      - lock_path.stat.isdir | default(false)
-      - lock_path.stat.uid == 0
-      - lock_path.stat.mode == '0700'
+      - pi_recovery_lock_path.stat.isdir | default(false)
+      - pi_recovery_lock_path.stat.uid == 0
+      - pi_recovery_lock_path.stat.mode == '0700'
 
 - name: Refuse to upgrade an active backup or maintenance run
   ansible.builtin.command:
     argv: [systemctl, show, -p, ActiveState, --value, "{{ item }}"]
   loop: [demo-snapshot.service, demo-maintenance.service]
-  register: recovery_job
-  failed_when: recovery_job.stdout not in ['inactive', 'failed']
+  register: pi_recovery_lock_job
+  failed_when: pi_recovery_lock_job.stdout not in ['inactive', 'failed']
   changed_when: false
   check_mode: false
 
 - name: Refuse to upgrade an active manual recovery command
   ansible.builtin.command:
     argv: [pgrep, -f, '(^| )(/usr/local/sbin/demo-(restic|verify|snapshot|maintenance)|/usr/bin/restic|restic)( |$)']
-  register: active_recovery
+  register: pi_recovery_lock_active_recovery
   changed_when: false
-  failed_when: active_recovery.rc != 1
+  failed_when: pi_recovery_lock_active_recovery.rc != 1
   check_mode: false
 
 - name: Install the compatible locking wrapper before its callers
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('ansible.builtin.file', pi_recovery_lock_sources[item.program], rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: "/usr/local/sbin/{{ item.program }}"
@@ -54,9 +55,10 @@
     - {program: demo-maintenance, validate: '/usr/bin/python3 -I -m ast %s'}
   loop_control:
     label: "{{ item.program }}"
-  register: recovery_files
+  register: pi_recovery_lock_files
 
 - name: Identify exact pre-change script copies for a controlled rollback
   ansible.builtin.debug:
-    msg: "{{ recovery_files.results | selectattr('backup_file', 'defined') | map(attribute='backup_file') | list }}"
-  when: recovery_files.changed
+    msg: "{{ pi_recovery_lock_files.results | selectattr('backup_file', 'defined') | map(attribute='backup_file') | list }}"
+  # Report rollback locations before any later task can fail.
+  when: pi_recovery_lock_files.changed  # noqa: no-handler

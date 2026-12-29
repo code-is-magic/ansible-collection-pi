@@ -35,7 +35,7 @@ class Schedule(unittest.TestCase):
                          ]}}]}]
                 (directory / "play.yml").write_text(yaml.safe_dump(play, sort_keys=False))
                 return subprocess.run(["ansible-playbook", "-i", "inventory.yml", "play.yml"],
-                                      cwd=temp, capture_output=True, text=True, timeout=60)
+                                      cwd=temp, capture_output=True, text=True, timeout=60, check=False)
 
             result = check()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

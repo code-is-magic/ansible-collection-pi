@@ -17,14 +17,14 @@
   ansible.builtin.stat:
     path: /var/lib/prometheus/node-exporter
     follow: false
-  register: client_metrics_directory
+  register: pi_client_metrics_directory
 
 - name: Require the existing trusted collector path
   ansible.builtin.assert:
     that:
-      - client_metrics_directory.stat.isdir | default(false)
-      - client_metrics_directory.stat.uid == 0
-      - client_metrics_directory.stat.mode == '0755'
+      - pi_client_metrics_directory.stat.isdir | default(false)
+      - pi_client_metrics_directory.stat.uid == 0
+      - pi_client_metrics_directory.stat.mode == '0755'
 
 - name: Install the local allowlisted counter exporter
   ansible.builtin.copy:
@@ -57,12 +57,13 @@
       [Service]
       # Client telemetry is optional. A failed sample must not block the Pi health checks.
       ExecStartPre=-/usr/local/sbin/demo-client-metrics
-  register: client_metrics_hook
+  register: pi_client_metrics_hook
 
 - name: Load the new hook without restarting the timer or existing services
   ansible.builtin.systemd_service:
     daemon_reload: true
-  when: client_metrics_hook.changed
+  # Load immediately before dependent tasks without flushing unrelated handlers.
+  when: pi_client_metrics_hook.changed  # noqa: no-handler
 
 - name: Verify the merged health service definition
   ansible.builtin.command: systemd-analyze verify demo-health.service

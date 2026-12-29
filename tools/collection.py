@@ -18,7 +18,21 @@ ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 INSTALL = ROOT / ".collections"
 PREFIX = Path("ansible_collections/code_is_magic/pi")
-EXCLUDE = {".github", ".gitignore", "tests/test_ci.py", "ui/.gitignore"}
+# Development tooling stays outside the offline controller distribution.
+EXCLUDE = {
+    ".github", ".gitignore", "tests/test_ci.py", "ui/.gitignore", ".ansible-lint",
+    ".claude", ".copier-answers.yml", ".devcontainer", ".editorconfig", ".gitattributes",
+    ".githooks", ".hadolint.yaml", ".mcp.json", ".pre-commit-config.yaml", "AGENTS.md",
+    "CLAUDE.md", "REPO.md", "_typos.toml", "compose.yaml", "data", "logs", "make",
+    "project.mk", "Makefile", "renovate.json5", "typos.base.toml", "zizmor.yml",
+    "tools/dev.py", "ansible", "devkit.toml", ".disclose-allow",
+}
+
+
+def tooling(path):
+    return (str(path) in EXCLUDE or path.parts[0] in EXCLUDE or path.name == "PURPOSE.md"
+            or path.is_relative_to("docs/template") or path.is_relative_to("tests/sanity"))
+
 
 
 def check(condition, message):
@@ -31,7 +45,7 @@ def sources():
     files = subprocess.check_output(["git","ls-files","-z"],cwd=ROOT).decode().split("\0")
     for name in sorted(filter(None,files)):
         path = Path(name)
-        if name in EXCLUDE or path.parts[0] in EXCLUDE:
+        if tooling(path):
             continue
         check(not any(p.startswith((".env",".build",".venv",".claude",".collections")) or
                       p in ("node_modules","profiles","dist","__pycache__") for p in path.parts)
@@ -78,7 +92,7 @@ def main():
     parser.add_argument("--release", action="store_true", help="Package only a clean Git commit")
     revision = clean_revision() if parser.parse_args().release else None
     galaxy = Path(sys.executable).with_name("ansible-galaxy")
-    check(galaxy.is_file(), "Run make setup for ansible-galaxy")
+    check(galaxy.is_file(), "Run make controller-setup for ansible-galaxy")
     config = yaml.safe_load((ROOT/"galaxy.yml").read_text())
     check((config["namespace"],config["name"]) == ("code_is_magic","pi"),"Unexpected collection identity")
     name = f"code_is_magic-pi-{config['version']}.tar.gz"

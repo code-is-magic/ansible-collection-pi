@@ -42,7 +42,7 @@ class Media(unittest.TestCase):
         fat = Path('boot')
         fat.touch()
         fs = PyFat()
-        fs.mkfs(str(fat), PyFat.FAT_TYPE_FAT32, size=40*MIB)
+        fs.mkfs(str(fat), PyFat.FAT_TYPE_FAT32, size=40 * MIB)
         fs.close()
         with PyFatFS(str(fat)) as boot:
             for name in SEEDS:
@@ -51,12 +51,12 @@ class Media(unittest.TestCase):
         mbr[510:] = b'\x55\xaa'
         mbr[450], mbr[466] = 12, 131
         for pos, value in zip((454, 458, 470, 474), (1, 40, 41, 1)):
-            mbr[pos:pos+4] = (value * 2048).to_bytes(4, 'little')
+            mbr[pos:pos + 4] = (value * 2048).to_bytes(4, 'little')
         with self.image.open('wb') as out, fat.open('rb') as src:
             out.write(mbr)
             out.seek(MIB)
             shutil.copyfileobj(src, out)
-            out.truncate(42*MIB)
+            out.truncate(42 * MIB)
 
     def sign(self):
         with self.image.open('rb') as src:
@@ -84,7 +84,7 @@ class Media(unittest.TestCase):
 
     def test_no_write_on_mismatch_or_swap(self):
         self.image.write_bytes(bytes(MIB))
-        self.checksum.write_text('0'*64)
+        self.checksum.write_text('0' * 64)
         with patch('flash.subprocess.run') as run, patch('flash.inspect') as inspect:
             with self.assertRaisesRegex(SystemExit, 'checksum'):
                 flash.flash('disk7')
@@ -117,7 +117,7 @@ class Media(unittest.TestCase):
             check_seed(self.card)
         with self.assertRaisesRegex(SystemExit, 'Unexpected'):
             verify(self.image, self.card)
-        for offset, problem in ((MIB,'Boot record'), (41*MIB,'Root partition')):
+        for offset, problem in ((MIB, 'Boot record'), (41 * MIB, 'Root partition')):
             shutil.copyfile(self.image, self.card)
             with self.card.open('r+b') as disk:
                 disk.seek(offset)
@@ -142,7 +142,7 @@ class Media(unittest.TestCase):
 
         def fake(args, **kwargs):
             calls.append(args)
-            if args[:3] == ['sudo','-n','dd']:
+            if args[:3] == ['sudo', '-n', 'dd']:
                 if 'stdin' in kwargs:
                     self.assertEqual(kwargs['stdin'].tell(), 0)
                     self.assertIn('of=/dev/rdisk7', args)
@@ -152,28 +152,28 @@ class Media(unittest.TestCase):
                         shutil.copyfileobj(src, kwargs['stdout'])
             return subprocess.CompletedProcess(args, 0)
 
-        with patch('flash.inspect', return_value=('reader', 42*MIB)), patch('flash.subprocess.run', fake):
+        with patch('flash.inspect', return_value=('reader', 42 * MIB)), patch('flash.subprocess.run', fake):
             flash.flash('disk7')
         self.assertEqual(calls[-1], ['diskutil', 'eject', 'disk7'])
 
     def test_private_build(self):
         self.make_image()
-        (self.cache/'base.img.xz').write_bytes(lzma.compress(self.image.read_bytes(), preset=0))
-        (self.cache/'ts.tgz').write_bytes(b'fixture')
-        (self.cache/'join.key').write_text('x'*20)
+        (self.cache / 'base.img.xz').write_bytes(lzma.compress(self.image.read_bytes(), preset=0))
+        (self.cache / 'ts.tgz').write_bytes(b'fixture')
+        (self.cache / 'join.key').write_text('x' * 20)
         keys = Path('.ssh')
         keys.mkdir()
         settings = dict(TARGET, user='fixture', workspace='/home/fixture/test', hostname='fixture-pi',
                         control_hostname='control.example', control_ipv4='203.0.113.23', control_port=443)
-        profile = PiProfile(Target.parse(settings), ('first.pub','second.pub'), 'GB')
+        profile = PiProfile(Target.parse(settings), ('first.pub', 'second.pub'), 'GB')
         for name in profile.ssh_public_keys:
-            (keys/name).write_text('ssh-rsa fixture')
+            (keys / name).write_text('ssh-rsa fixture')
         password = 'test-$' + '{fake}'
         real_run = subprocess.run
 
         def local(args, **kwargs):
             if args[0] == 'xz':
-                return real_run(args, **kwargs)
+                return real_run(args, check=kwargs.pop("check"), **kwargs)
             self.assertIn(args[0], ('ssh-keygen', '/sbin/fsck_msdos'))
             return subprocess.CompletedProcess(args, 0)
 
@@ -193,7 +193,7 @@ class Media(unittest.TestCase):
                 self.assertEqual(len(user['users'][0]['ssh_authorized_keys']), 2)
                 self.assertEqual(user['runcmd'], [['/bin/sh', '/boot/firmware/setup.sh']])
                 self.assertFalse(user['ssh_pwauth'])
-            (keys/'second.pub').write_text('ssh-rsa first\nssh-rsa second')
+            (keys / 'second.pub').write_text('ssh-rsa first\nssh-rsa second')
             with self.assertRaisesRegex(SystemExit, 'one SSH'):
                 seed.build(load_profile=lambda: profile, read_wifi=lambda: ('fixture', password))
             self.assertFalse(self.checksum.exists())
@@ -215,7 +215,7 @@ class Media(unittest.TestCase):
         self.assertEqual(calls[3:], [['diskutil', 'unmountDisk', 'disk7']] * 4)
 
     def test_build_pins_and_first_boot(self):
-        tasks = yaml.safe_load((ROOT/'build.yml').read_text())[0]['tasks']
+        tasks = yaml.safe_load((ROOT / 'build.yml').read_text())[0]['tasks']
         invalidation = next(t for t in tasks if t.get('ansible.builtin.file', {}).get('state') == 'absent')
         self.assertEqual(invalidation['ansible.builtin.file']['path'], '{{ cache }}/demo-pi.sha256')
         self.assertTrue(all('ansible.builtin.assert' in t for t in tasks[:tasks.index(invalidation)]))
@@ -225,7 +225,7 @@ class Media(unittest.TestCase):
         self.assertEqual({item['file'] for item in download['loop']}, {'base.img.xz', 'ts.tgz'})
         for item in download['loop']:
             self.assertRegex(item['sha'], r'^[0-9a-f]{64}$')
-        script = (ROOT/'firstboot.sh').read_text()
+        script = (ROOT / 'firstboot.sh').read_text()
         subprocess.run(['/bin/sh', '-n'], input=script, text=True, check=True)
         self.assertIn('--auth-key=file:/boot/firmware/join.key', script)
         self.assertIn('ExecStartPost=/usr/bin/rm -f /boot/firmware/join.key', script)
@@ -238,8 +238,8 @@ class Media(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'verification'):
             seed.verify(self.image, archive)
         self.assertFalse(self.checksum.exists())
-        for value in (None, 'short', 'a'*64, 'bad\nvalue'):
+        for value in (None, 'short', 'a' * 64, 'bad\nvalue'):
             with self.assertRaises(SystemExit) as error:
                 seed.Wifi('fixture', value)
             self.assertNotIn(str(value), str(error.exception))
-        self.assertNotIn('synthetic', repr(seed.Wifi('fixture','synthetic')))
+        self.assertNotIn('synthetic', repr(seed.Wifi('fixture', 'synthetic')))

@@ -17,6 +17,7 @@
     mode: '0700'
 
 - name: Deploy the bounded control hostname guard
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-control-pin', rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: /usr/local/sbin/demo-control-pin
@@ -52,16 +53,16 @@
 
 - name: Verify the public address and stage only the approved mapping under rollback
   ansible.builtin.command: /usr/local/sbin/demo-control-pin begin
-  register: pin_transaction
-  changed_when: pin_transaction.stdout == 'pending'
+  register: pi_control_pin_transaction
+  changed_when: pi_control_pin_transaction.stdout == 'pending'
 
 - name: Validate the transaction before committing the fallback
-  when: pin_transaction.stdout == 'pending'
+  when: pi_control_pin_transaction.stdout == 'pending'
   block:
     - name: Wait for two new consecutive R17 samples with working OS lookup
       ansible.builtin.command: /usr/local/sbin/demo-control-pin ready
-      register: pin_ready
-      until: pin_ready.rc == 0
+      register: pi_control_pin_ready
+      until: pi_control_pin_ready.rc == 0
       retries: 18
       delay: 8
       changed_when: false
@@ -75,8 +76,8 @@
       become: false
       vars:
         ansible_python_interpreter: "{{ ansible_playbook_python }}"
-      register: fresh_login
-      failed_when: fresh_login.rc != 0 or fresh_login.stdout != '0'
+      register: pi_control_pin_fresh_login
+      failed_when: pi_control_pin_fresh_login.rc != 0 or pi_control_pin_fresh_login.stdout != '0'
       changed_when: false
       timeout: 12
 

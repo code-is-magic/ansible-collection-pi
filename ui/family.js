@@ -8,9 +8,9 @@ const gap=e=>e.kind==='monitor gap'||e.kind==='reboot'
 const choices=(label,items)=>`<div class="choices"><div aria-label="${label}" role="group">${items.map(([hash,text,on])=>
   `<a href="#${hash}" aria-current="${on}">${text}</a>`).join('')}</div></div>`
 const advice={
-  missing:['No reading close enough','I can’t tell from here just now. Is the same thing happening on a second device?'],
+  missing:['No reading close enough','I can\u2019t tell from here just now. Is the same thing happening on a second device?'],
   local:['No reply from the router or the internet','It might be the connection at home. What lights can you see on the router?'],
-  public:['The router replied but the internet check didn’t','The connection might have dropped. Is the internet working on any other device?'],
+  public:['The router replied but the internet check didn\u2019t','The connection might have dropped. Is the internet working on any other device?'],
   dns:['The internet replied but a website lookup failed','There might be trouble opening websites. Can you try a different website?'],
   partial:['The internet replied, but some checks are missing','Can you tell me which app or website is giving you trouble?'],
   reached:['The monitor could reach the internet','The connection looked OK when checked. Is it just one app or are other things affected too?']

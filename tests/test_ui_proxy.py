@@ -1,6 +1,6 @@
 """Offline interface and dashboard transport contract checks."""
 from pathlib import Path
-from payload_fixture import render_file, run_payload
+from payload_fixture import TARGET, render_file, run_payload
 import socket
 import tempfile
 import threading
@@ -40,10 +40,10 @@ class DashboardProxy(unittest.TestCase):
     def test_listener_ownership_and_scope(self):
         unit = render_file(EDGE / 'demo-edge.socket')
         self.assertEqual([x for x in unit.splitlines() if x.startswith('Listen')],
-                         ['ListenStream=100.91.8.9:80'])
+                         [f"ListenStream={TARGET['tailnet_ipv4']}:80"])
         self.assertIn('BindToDevice=tailscale0', unit)
         self.assertIn('sys-subsystem-net-devices-tailscale0.device', unit)
-        self.assertIn('--exit-idle-time=90s 10.187.43.2:8080',
+        self.assertIn(f"--exit-idle-time=90s {TARGET['bridge_proxy']}:8080",
                       render_file(EDGE / 'demo-edge.service'))
         backend = (ROOT / 'roles/pi_ui/files/demo-ui-backend.socket').read_text()
         self.assertIn('ListenStream=/run/demo-ui-backend/http.sock', backend)
@@ -69,6 +69,7 @@ class DashboardProxy(unittest.TestCase):
 
     def test_controller_checks_positive_and_negative_paths(self):
         seen = []
+
         def response(ip, host, path, method='GET', expected=(200,)):
             self.assertEqual(ip, CHECK['IP'])
             seen.append((host, path, method, expected))

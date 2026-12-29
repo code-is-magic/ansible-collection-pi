@@ -27,9 +27,9 @@ class Standalone(unittest.TestCase):
         for key, row in json.loads((ROOT / "ui/catalog.json").read_text()).items():
             self.assertIn(f"## {key} {row['title']}", guide)
         architecture = (ROOT / "docs/architecture.md").read_text()
-        for name in json.loads((ROOT/"roles/pi_ui/files/deploy-scopes.json").read_text()):
+        for name in json.loads((ROOT / "roles/pi_ui/files/deploy-scopes.json").read_text()):
             self.assertIn(f"`{name}`", architecture)
-        for role in (ROOT/"roles").iterdir():
+        for role in (ROOT / "roles").iterdir():
             if role.is_dir():
                 self.assertIn(f"../roles/{role.name}/", architecture)
 
@@ -45,7 +45,7 @@ class Standalone(unittest.TestCase):
         config = yaml.safe_load((ROOT / "host_vars/demo-pi.yml").read_text())
         Target.parse(config["pi_target"])
         with self.assertRaises(ValueError):
-            Target.parse(dict(config["pi_target"],hostname="demo-pi"))
+            Target.parse(dict(config["pi_target"], hostname="demo-pi"))
 
     def test_local_build_asserts_explicit_target(self):
         first = yaml.safe_load((ROOT / "playbooks/ui.yml").read_text())[0]

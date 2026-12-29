@@ -32,11 +32,11 @@ def changed(stats, host='demo-pi'):
     if not isinstance(stats, dict) or host not in stats or set(stats) - {'localhost', host}:
         raise SystemExit('Expected one Pi deployment')
     for record in stats.values():
-        if not isinstance(record, dict) or any(type(record.get(field)) is not int or record[field] != 0
+        if not isinstance(record, dict) or any(not isinstance(record.get(field), int) or isinstance(record.get(field), bool) or record[field] != 0
                                                for field in ('failures', 'unreachable', 'rescued')):
             raise SystemExit('Deployment incomplete')
     count = stats[host].get('changed')
-    if type(count) is not int or count < 0:
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
         raise SystemExit('Missing deployment result count')
     return count
 
@@ -81,7 +81,7 @@ def controller_args(program, host, root=ROOT, commit=None):
 @contextmanager
 def verified_runtime(commit):
     """Bind the local CLI to one clean revision before any remote validation."""
-    from tools.collection import EXCLUDE, PREFIX
+    from tools.collection import PREFIX, tooling
 
     if revision() != commit:
         raise SystemExit('Checkout changed before collection verification.')
@@ -97,8 +97,7 @@ def verified_runtime(commit):
         with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as tree:
             for entry in tree:
                 name = Path(entry.name)
-                if (entry.isdir() or entry.name == 'galaxy.yml' or entry.name in EXCLUDE
-                        or name.parts[0] in EXCLUDE):
+                if entry.isdir() or entry.name == 'galaxy.yml' or tooling(name):
                     continue
                 source = installed / name
                 if (not entry.isfile() or name.is_absolute() or '..' in name.parts
@@ -131,7 +130,7 @@ def deploy_scope(program, scope, commit, check, host='demo-pi'):
         argv = [*controller_args(program, host, root, commit), *play_args(scope)]
         if check:
             argv.append('--check')
-        run = subprocess.run(argv, cwd=root, env=env)
+        run = subprocess.run(argv, cwd=root, env=env, check=False)
         if run.returncode or not path.is_file():
             raise SystemExit(f'{scope} failed or did not produce deployment statistics')
         count = changed(json.loads(path.read_text()), host)
@@ -143,7 +142,7 @@ def deploy_scope(program, scope, commit, check, host='demo-pi'):
 
 
 def require_operator():
-    target, _ = operator()
+    target = operator()[0]
     return target.hostname
 
 

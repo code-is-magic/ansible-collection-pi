@@ -33,7 +33,7 @@ def measure() -> dict:
     connection = HTTPSConnection("speed.cloudflare.com", timeout=35)
     try:
         sample(connection, 0)
-        latency = median(sample(connection, 0) for _ in range(3))
+        latency = median(sample(connection, 0) for attempt in range(3))
         result = {"provider": "speed.cloudflare.com", "latency_ms": round(latency * 1000, 2)}
         for label, sizes in (("download", (1, 5, 10)), ("upload", (1, 5, 10))):
             samples = []

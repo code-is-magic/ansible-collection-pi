@@ -12,7 +12,7 @@ scope = api['begin'].__globals__
 
 class Pin(unittest.TestCase):
     def test_answers(self):
-        row = dict(type=1, name=api['NAME']+'.', data=api['IP'])
+        row = dict(type=1, name=api['NAME'] + '.', data=api['IP'])
         api['validate_answer'](dict(Status=0, Answer=[row]))
         for rows in ([], [row, dict(row, data='192.0.2.1')], [dict(row, name='unknown.invalid')]):
             with self.assertRaises(api['Mismatch']):
@@ -66,9 +66,9 @@ class Pin(unittest.TestCase):
         db = sqlite3.connect(':memory:')
         self.addCleanup(db.close)
         db.execute('CREATE TABLE readings(ts INTEGER, data TEXT)')
-        for stamp in [100,160,220]:
+        for stamp in [100, 160, 220]:
             data = dict(ts=stamp, headscale_hosts_override=True, headscale_dns_status='ok',
                         headscale_resolver_status='timeout', dns_status='ok', tailscale=stamp != 220)
-            db.execute('insert into readings values (?,?)', (stamp,json.dumps(data)))
-            self.assertEqual(api['samples_ready'](db, 99, stamp+1), stamp == 160)
-            self.assertFalse(api['samples_ready'](db, stamp-1, stamp+1))
+            db.execute('insert into readings values (?,?)', (stamp, json.dumps(data)))
+            self.assertEqual(api['samples_ready'](db, 99, stamp + 1), stamp == 160)
+            self.assertFalse(api['samples_ready'](db, stamp - 1, stamp + 1))

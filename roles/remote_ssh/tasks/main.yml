@@ -17,13 +17,13 @@
 - name: Check SSH forwarding for VS Code
   ansible.builtin.command: /usr/sbin/sshd -T
   changed_when: false
-  register: ssh_settings
+  register: remote_ssh_settings
   check_mode: false
 - name: Require TCP forwarding
   ansible.builtin.assert:
     that:
-      - "'allowtcpforwarding yes' in ssh_settings.stdout_lines"
-      - "'disableforwarding no' in ssh_settings.stdout_lines"
+      - "'allowtcpforwarding yes' in remote_ssh_settings.stdout_lines"
+      - "'disableforwarding no' in remote_ssh_settings.stdout_lines"
 - name: Create the remote development workspace
   become: false
   ansible.builtin.file:

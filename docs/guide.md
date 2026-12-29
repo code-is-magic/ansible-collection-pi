@@ -294,7 +294,7 @@ Current state and 90 days of sampled throttle flags
 
 ## R2 Reboot request
 
-Checks Debian’s reboot marker and package count.
+Checks Debian's reboot marker and package count.
 
 No marker does not prove that every update is active.
 
@@ -462,7 +462,7 @@ Compare carrier events with the selected route and gateway replies.
 
 ## R21 Default route changes
 
-Tracks changes to the Pi’s selected interface and route.
+Tracks changes to the Pi's selected interface and route.
 
 A cable connection can shift traffic without changing the tailnet identity.
 
@@ -474,7 +474,7 @@ Check route changes around a gap before diagnosing an outage.
 
 ## R22 Congestion clues
 
-Compares gateway delay with the Pi’s traffic and Wi-Fi retry discards.
+Compares gateway delay with the Pi's traffic and Wi-Fi retry discards.
 
 Correlation is not proof of congestion. Other household devices are not measured.
 
@@ -646,7 +646,7 @@ Builds a redacted support summary locally from the loaded dashboard. Open Diagno
 
 Only predefined check labels, UTC times, measured status, probe loss and numeric tool versions are included. Copying is optional.
 
-Review the preview before sharing. If automatic copying is unavailable, select the text and use your device’s copy command. The local terminal report is more detailed and should stay private.
+Review the preview before sharing. If automatic copying is unavailable, select the text and use your device's copy command. The local terminal report is more detailed and should stay private.
 
 No dashboard storage. Clipboard history is managed by your device.
 
@@ -800,7 +800,7 @@ Uses existing hourly totals, up to 30 test dates and recent event examples. Save
 
 When someone texts about the internet, open Overview → Help at home. Only you need the dashboard.
 
-Now uses a check at most three minutes old. The other choices look for a reading within four minutes of the requested time. This cannot diagnose someone else’s device.
+Now uses a check at most three minutes old. The other choices look for a reading within four minutes of the requested time. This cannot diagnose someone else's device.
 
 Choose a time, read the result and adapt the suggested question. Nothing is sent. The command checks the history timer only.
 

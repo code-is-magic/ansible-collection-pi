@@ -54,7 +54,7 @@ def prepare(image: Path, load_profile, read_wifi):
         public = key.read_text().strip()
         if len(public.splitlines()) != 1 or not public.startswith(('ssh-', 'ecdsa-', 'sk-')):
             raise SystemExit('Expected one SSH public key per file')
-        subprocess.run(['ssh-keygen', '-lf', '-'], input=(public+'\n').encode(),
+        subprocess.run(['ssh-keygen', '-lf', '-'], input=(public + '\n').encode(),
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         keys.append(public)
     network = dict(version=2, renderer='NetworkManager',
@@ -69,10 +69,10 @@ def prepare(image: Path, load_profile, read_wifi):
     setup = pi_render(Path(__file__).with_name('firstboot.sh').read_text(), asdict(profile.target))
     files = {'network-config': yaml.safe_dump(network).encode(),
              'user-data': b'#cloud-config\n' + yaml.safe_dump(user).encode(),
-             'setup.sh': setup.encode(), 'ts.tgz': (cache/'ts.tgz').read_bytes()}
+             'setup.sh': setup.encode(), 'ts.tgz': (cache / 'ts.tgz').read_bytes()}
     files["join.key"] = JoinKey((cache / "join.key").read_text()).value.encode()
     with image.open('wb') as out:
-        subprocess.run(['xz', '-dc', cache/'base.img.xz'], stdout=out, check=True)
+        subprocess.run(['xz', '-dc', cache / 'base.img.xz'], stdout=out, check=True)
     offset, end = boot_range(image)
     with PyFatFS(str(image), offset=offset) as fs:
         for name, data in files.items():

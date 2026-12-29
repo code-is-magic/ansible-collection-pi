@@ -38,6 +38,7 @@
     mode: '0644'
 
 - name: Install the report and state recorder
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-report', rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: /usr/local/sbin/demo-report
@@ -46,6 +47,7 @@
     mode: '0750'
 
 - name: Render expected fingerprints from approved controller files
+  no_log: true
   ansible.builtin.template:
     src: reliability.json.j2
     dest: /etc/demo-pi/reliability.json
@@ -55,6 +57,7 @@
     validate: /usr/bin/python3 -m json.tool %s
 
 - name: Install reliability units
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: "/etc/systemd/system/{{ item }}"
@@ -66,12 +69,13 @@
     - demo-observe.service
     - demo-reliability.service
     - demo-health.service.d/observe.conf
-  register: reliability_units
+  register: pi_reliability_units
 
 - name: Load units without restarting existing services
   ansible.builtin.systemd_service:
     daemon_reload: true
-  when: reliability_units.changed
+  # Load immediately before dependent tasks without flushing unrelated handlers.
+  when: pi_reliability_units.changed  # noqa: no-handler
 
 - name: Validate new units
   ansible.builtin.command: systemd-analyze verify demo-boot.service demo-observe.service demo-reliability.service
