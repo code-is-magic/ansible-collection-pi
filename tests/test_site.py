@@ -103,6 +103,7 @@ class Site(unittest.TestCase):
         with patch.dict("os.environ", PI_DEPLOY_TARGET="demo-pi"), self.assertRaises(SystemExit):
             deploy.require_operator()
 
+    @patch.object(deploy, "verified_runtime", lambda commit: contextlib.nullcontext((ROOT, {})))
     @patch.object(deploy, "require_operator", return_value="demo-pi")
     def test_managed_stops_on_error_and_keeps_successful_phase_log(self, _approved):
         calls = []
@@ -122,6 +123,7 @@ class Site(unittest.TestCase):
                          [["--tags","dev"],["--tags","languages"]])
         self.assertEqual([a[-2:] for a in calls if "record" in a], [["dev","a"*12]])
 
+    @patch.object(deploy, "verified_runtime", lambda commit: contextlib.nullcontext((ROOT, {})))
     def test_no_ledger_write_for_checks_and_ui(self):
         calls = []
         def simulate(argv, **kwargs):
