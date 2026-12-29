@@ -10,7 +10,7 @@
 
 - name: Install the dual transport server without touching the existing worker
   ansible.builtin.copy:
-    content: "{{ lookup('ansible.builtin.file', pi_backend_ui_src_dir ~ '/demo-ui', rstrip=false) | pi_render(pi_target) }}"
+    content: "{{ lookup('ansible.builtin.file', pi_backend_ui_src_dir ~ '/demo-ui', rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: /usr/local/sbin/demo-ui
     owner: root
     group: root

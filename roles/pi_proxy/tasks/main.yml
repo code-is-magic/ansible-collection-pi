@@ -6,7 +6,7 @@
       - ansible_facts.hostname == pi_target.hostname
       - ansible_facts.architecture == pi_target.architecture
       - ansible_facts.tailscale0.ipv4.address == pi_target.tailnet_ipv4
-      - pi_target | pi_validate_target
+      - pi_target | code_is_magic.pi.pi_validate_target
 
 - name: Require the published result, UI socket and system relay before installation
   ansible.builtin.command:
@@ -53,7 +53,7 @@
 
 - name: Stage locked Compose configuration
   ansible.builtin.copy:
-    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | pi_render(pi_target) }}"
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: "/etc/demo-proxy/{{ item }}"
     owner: root
     group: root
@@ -91,7 +91,7 @@
 
 - name: Install private systemd units
   ansible.builtin.copy:
-    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | pi_render(pi_target) }}"
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: "/etc/systemd/system/{{ item }}"
     owner: root
     group: root
@@ -113,7 +113,7 @@
 - name: Verify exact paths through the private bridge before any separate ingress change
   ansible.builtin.command:
     argv: [/usr/bin/python3, -I, '-']
-    stdin: "{{ lookup('ansible.builtin.file', role_path ~ '/files/check.py', rstrip=false) | pi_render(pi_target) }}"
+    stdin: "{{ lookup('ansible.builtin.file', role_path ~ '/files/check.py', rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
   register: proxy_ready
   until: proxy_ready.rc == 0
   retries: 5

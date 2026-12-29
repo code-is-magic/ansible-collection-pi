@@ -2,6 +2,8 @@ PYTHON ?= .venv/bin/python
 
 .PHONY: help setup check check-full
 help:
+	@echo "make collection  Build, verify and install the local collection"
+	@echo "make ansible-check  Run the collection and controller checks"
 	@echo "make setup-dev   Include project-local Molecule"
 	@echo "make molecule    Run the offline role scenarios"
 	@echo "make ci          Run the controller, dashboard and role checks"
@@ -27,3 +29,11 @@ molecule:
 	"$(PYTHON)" tools/role_tests.py
 
 ci: check molecule
+
+.PHONY: collection ansible-build ansible-check
+collection ansible-build:
+	@test -x "$(PYTHON)" || { echo 'Missing project Python. Run make setup.' >&2; exit 1; }
+	"$(PYTHON)" tools/collection.py
+
+check check-full molecule: collection
+ansible-check: ci

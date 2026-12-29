@@ -2,7 +2,7 @@
 - name: Require the intended Pi
   ansible.builtin.assert:
     that:
-      - pi_target | pi_validate_target
+      - pi_target | code_is_magic.pi.pi_validate_target
       - inventory_hostname == pi_target.hostname
       - ansible_facts.hostname == pi_target.hostname
       - ansible_facts.architecture == pi_target.architecture

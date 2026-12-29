@@ -3,7 +3,7 @@
   block:
     - name: Apply the validation tasks to a bad candidate
       ansible.builtin.include_role:
-        name: pi_tailscale
+        name: code_is_magic.pi.pi_tailscale
         tasks_from: validate
       vars:
         pi_target:

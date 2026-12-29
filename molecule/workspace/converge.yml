@@ -5,4 +5,4 @@
   gather_facts: false
   vars_files: [fixtures.yml]
   roles:
-    - pi_workspace
+    - code_is_magic.pi.pi_workspace

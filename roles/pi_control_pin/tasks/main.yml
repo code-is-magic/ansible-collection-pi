@@ -6,7 +6,7 @@
       - ansible_facts.hostname == pi_target.hostname
       - ansible_facts.architecture == pi_target.architecture
       - ansible_facts.tailscale0.ipv4.address == pi_target.tailnet_ipv4
-      - pi_target | pi_validate_target
+      - pi_target | code_is_magic.pi.pi_validate_target
 
 - name: Prepare private pin evidence directory
   ansible.builtin.file:
@@ -18,7 +18,7 @@
 
 - name: Deploy the bounded control hostname guard
   ansible.builtin.copy:
-    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-control-pin', rstrip=false) | pi_render(pi_target) }}"
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-control-pin', rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: /usr/local/sbin/demo-control-pin
     owner: root
     group: root
@@ -46,7 +46,7 @@
 
 - name: Prepare separate R17 diagnostics and the daily drift timer
   ansible.builtin.include_role:
-    name: pi_schedule
+    name: code_is_magic.pi.pi_schedule
   vars:
     scheduled_jobs: [history, control-pin]
 

@@ -11,5 +11,5 @@
   tasks:
     - name: Run only the role input checks
       ansible.builtin.import_role:
-        name: pi_tailscale
+        name: code_is_magic.pi.pi_tailscale
         tasks_from: validate

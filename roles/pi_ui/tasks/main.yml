@@ -5,7 +5,7 @@
       - inventory_hostname == pi_target.hostname
       - ansible_facts.hostname == pi_target.hostname
       - ansible_facts.tailscale0.ipv4.address == pi_target.tailnet_ipv4
-      - pi_target | pi_validate_target
+      - pi_target | code_is_magic.pi.pi_validate_target
       - ui_release is match('^[a-f0-9]{64}$')
 
 - name: Create a dedicated dashboard group
@@ -49,7 +49,7 @@
 
 - name: Stage the candidate collector separately from the live program
   ansible.builtin.copy:
-    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item.src, rstrip=false) | pi_render(pi_target) }}"
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item.src, rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: "{{ item.dest }}"
     owner: root
     group: root
@@ -72,7 +72,7 @@
 
 - name: Install socket activation and sandbox units
   ansible.builtin.copy:
-    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | pi_render(pi_target) }}"
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: "/etc/systemd/system/{{ item }}"
     owner: root
     group: root

@@ -38,7 +38,7 @@
 - name: Require a dashboard guide for each selected active job
   ansible.builtin.assert:
     that:
-      - pi_target | pi_validate_target
+      - pi_target | code_is_magic.pi.pi_validate_target
       - item in documented_jobs
     fail_msg: "Missing guide for demo-{{ item }}.timer. Add an entry with timer={{ item }} to ui/catalog.json."
     quiet: true
@@ -55,7 +55,7 @@
 
 - name: Install local history collector and reader
   ansible.builtin.copy:
-    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-history', rstrip=false) | pi_render(pi_target) }}"
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-history', rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: /usr/local/sbin/demo-history
     mode: '0750'
     owner: root
@@ -63,7 +63,7 @@
 
 - name: Install history and speed-test service definitions
   ansible.builtin.copy:
-    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-' ~ item ~ '.service', rstrip=false) | pi_render(pi_target) }}"
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-' ~ item ~ '.service', rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: "/etc/systemd/system/demo-{{ item }}.service"
     mode: '0644'
   loop: "{{ pi_schedule_active }}"

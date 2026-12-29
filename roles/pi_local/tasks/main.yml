@@ -33,7 +33,7 @@
 
 - name: Deploy local helper programs
   ansible.builtin.copy:
-    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | pi_render(pi_target) }}"
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: "/usr/local/sbin/{{ item }}"
     owner: root
     group: root
@@ -69,7 +69,7 @@
 
 - name: Apply the shared Pi schedules
   ansible.builtin.include_role:
-    name: pi_schedule
+    name: code_is_magic.pi.pi_schedule
   vars:
     scheduled_jobs: [snapshot, health, history]
 
