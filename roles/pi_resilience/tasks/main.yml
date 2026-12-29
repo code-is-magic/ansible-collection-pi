@@ -2,7 +2,7 @@
 - name: Require the provisioned Debian Pi
   ansible.builtin.assert:
     that:
-      - pi_target | pi_validate_target
+      - pi_target | code_is_magic.pi.pi_validate_target
       - inventory_hostname == pi_target.hostname
       - ansible_facts.hostname == pi_target.hostname
       - ansible_facts.architecture == pi_target.architecture
@@ -15,7 +15,7 @@
 
 - name: Install the read-only observer
   ansible.builtin.copy:
-    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-resilience', rstrip=false) | pi_render(pi_target) }}"
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-resilience', rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: /usr/local/sbin/demo-resilience
     owner: root
     group: root

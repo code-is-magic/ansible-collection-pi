@@ -1,15 +1,15 @@
 ---
-- name: Provision developer language tools on demo-pi
-  hosts: demo-pi
+- name: Provision developer language tools on the selected Pi
+  hosts: "{{ pi_host | default('demo-pi') }}"
   become: true
   pre_tasks:
     - name: Confirm the selected target
       ansible.builtin.assert:
         that:
-          - pi_target | pi_validate_target
+          - pi_target | code_is_magic.pi.pi_validate_target
           - inventory_hostname == pi_target.hostname
           - ansible_facts.hostname == pi_target.hostname
           - ansible_user == pi_target.user
   roles:
-    - role: pi_languages
+    - role: code_is_magic.pi.pi_languages
       pi_languages_user: "{{ pi_target.user }}"

@@ -1,0 +1,25 @@
+---
+namespace: code_is_magic
+name: pi
+version: 1.0.0
+readme: README.md
+authors:
+  - code-is-magic contributors
+description: Raspberry Pi administration roles, host configuration filters and an offline controller lab
+license_file: LICENSE
+tags: [raspberrypi, linux, infrastructure, monitoring]
+dependencies: {}
+repository: https://github.com/code-is-magic/ansible-collection-pi
+build_ignore:
+  - .github
+  - .gitignore
+  - .venv
+  - .collections
+  - .claude
+  - .build
+  - profiles
+  - issues
+  - dist
+  - ui/node_modules
+  - ui/dist
+  - tests/test_ci.py

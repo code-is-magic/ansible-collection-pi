@@ -2,7 +2,7 @@
 - name: Validate target host
   ansible.builtin.assert:
     that:
-      - pi_target | pi_validate_target
+      - pi_target | code_is_magic.pi.pi_validate_target
       - inventory_hostname == pi_target.hostname
       - ansible_user == pi_target.user
       - ansible_facts.hostname == pi_target.hostname
@@ -60,6 +60,6 @@
 
 - name: Apply the shared speed test schedule
   ansible.builtin.include_role:
-    name: pi_schedule
+    name: code_is_magic.pi.pi_schedule
   vars:
     scheduled_jobs: [speedtest]

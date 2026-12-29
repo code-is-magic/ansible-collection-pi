@@ -11,5 +11,5 @@
     - name: Write image and compare entire written range
       ansible.builtin.command:
         argv: ["{{ ansible_playbook_python }}", flash.py, "{{ card }}"]
-        chdir: "{{ playbook_dir }}"
+        chdir: "{{ pi_media_root | default(playbook_dir) }}"
       changed_when: true

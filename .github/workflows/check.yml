@@ -32,5 +32,7 @@ jobs:
         run: |
           uv python install 3.14
           make setup-dev
-      - name: Check controller, dashboard and offline role scenarios
+      - name: Check collection, controller, dashboard and offline role scenarios
         run: make ci
+      - name: Verify release packaging from the clean checkout
+        run: make collection-release

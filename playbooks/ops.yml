@@ -1,6 +1,6 @@
 ---
-- name: Manage demo-pi reliability
-  hosts: demo-pi
+- name: Manage Pi reliability
+  hosts: "{{ pi_host | default('demo-pi') }}"
   become: true
   pre_tasks:
     - name: Confirm managed Pi and release
@@ -8,10 +8,10 @@
         that:
           - ansible_facts.hostname == pi_target.hostname
           - ansible_facts.tailscale0.ipv4.address == pi_target.tailnet_ipv4
-          - ('ListenStream=' ~ pi_target.tailnet_ipv4 ~ ':80') in (lookup('file', inventory_dir ~ '/roles/pi_edge/files/demo-edge.socket') | pi_render(pi_target)).splitlines()
-          - pi_target.magic_dns in (lookup('file', inventory_dir ~ '/roles/pi_proxy/files/routes.yml') | pi_render(pi_target))
-          - pi_target | pi_validate_target
+          - ('ListenStream=' ~ pi_target.tailnet_ipv4 ~ ':80') in (lookup('file', (pi_controller_root | default(inventory_dir)) ~ '/roles/pi_edge/files/demo-edge.socket') | code_is_magic.pi.pi_render(pi_target)).splitlines()
+          - pi_target.magic_dns in (lookup('file', (pi_controller_root | default(inventory_dir)) ~ '/roles/pi_proxy/files/routes.yml') | code_is_magic.pi.pi_render(pi_target))
+          - pi_target | code_is_magic.pi.pi_validate_target
           - ansible_facts.distribution_release == pi_target.release
           - ansible_facts.architecture == pi_target.architecture
   roles:
-    - pi_ops
+    - code_is_magic.pi.pi_ops

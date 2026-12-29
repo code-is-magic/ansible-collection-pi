@@ -8,31 +8,37 @@
     - name: Require a real build for a transactional UI deployment
       ansible.builtin.assert:
         that:
-          - hostvars['demo-pi'].pi_target_enabled | default(false)
+          - hostvars[pi_host | default('demo-pi')].pi_target_enabled | default(false)
           - not ansible_check_mode
-          - hostvars['demo-pi'].pi_target | pi_validate_target
+          - pi_release_revision is not defined or (pi_release_revision is string and pi_release_revision is match('^[a-f0-9]{12}$'))
+          - hostvars[pi_host | default('demo-pi')].pi_target | code_is_magic.pi.pi_validate_target
         fail_msg: UI check mode cannot validate a paired release. Run the offline UI tests instead.
     - name: Resolve the clean, unambiguous controller revision
       ansible.builtin.command:
         argv: ["{{ ansible_playbook_python }}", deploy.py, ui.yml, --revision]
-        chdir: "{{ hostvars['demo-pi'].inventory_dir }}"
-      register: ui_revision
+        chdir: "{{ pi_controller_root | default(hostvars[pi_host | default('demo-pi')].inventory_dir) }}"
+      register: ui_git_revision
+      when: pi_release_revision is not defined
       changed_when: false
       check_mode: false
 
+    - name: Retain the controller revision for release verification
+      ansible.builtin.set_fact:
+        ui_revision:
+          stdout: "{{ pi_release_revision | default(ui_git_revision.stdout) }}"
     - name: Require dashboard documentation for all scheduled jobs and health checks
       ansible.builtin.command:
         argv: ["{{ ansible_playbook_python }}", -m, unittest, discover, -s, tests, -p, test_ui_catalog.py]
-        chdir: "{{ hostvars['demo-pi'].inventory_dir }}"
+        chdir: "{{ pi_controller_root | default(hostvars[pi_host | default('demo-pi')].inventory_dir) }}"
       changed_when: false
       check_mode: false
 
     - name: Install locked project dependencies and build production files
       ansible.builtin.command:
         cmd: "{{ item }}"
-        chdir: "{{ hostvars['demo-pi'].inventory_dir }}/ui"
+        chdir: "{{ pi_controller_root | default(hostvars[pi_host | default('demo-pi')].inventory_dir) }}/ui"
       vars:
-        target: "{{ hostvars['demo-pi'].pi_target }}"
+        target: "{{ hostvars[pi_host | default('demo-pi')].pi_target }}"
         ui_settings:
           hostname: "{{ target.hostname }}"
           user: "{{ target.user }}"
@@ -46,18 +52,18 @@
 
     - name: Validate static files and compute a release ID
       ansible.builtin.command:
-        argv: ["{{ ansible_playbook_python }}", "{{ hostvars['demo-pi'].inventory_dir }}/ui_release.py"]
-        chdir: "{{ hostvars['demo-pi'].inventory_dir }}/ui/dist"
+        argv: ["{{ ansible_playbook_python }}", "{{ pi_controller_root | default(hostvars[pi_host | default('demo-pi')].inventory_dir) }}/ui_release.py"]
+        chdir: "{{ pi_controller_root | default(hostvars[pi_host | default('demo-pi')].inventory_dir) }}/ui/dist"
       register: ui_build
       changed_when: false
       check_mode: false
 
 - name: Activate the on-demand dashboard on the Pi
-  hosts: demo-pi
+  hosts: "{{ pi_host | default('demo-pi') }}"
   become: true
   gather_facts: true
   vars:
     ui_release: "{{ hostvars['localhost'].ui_build.stdout }}"
   roles:
-    - role: pi_ui
-      pi_ui_dist_src: "{{ inventory_dir }}/ui/dist"
+    - role: code_is_magic.pi.pi_ui
+      pi_ui_dist_src: "{{ (pi_controller_root | default(inventory_dir)) }}/ui/dist"

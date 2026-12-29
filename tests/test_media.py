@@ -15,7 +15,7 @@ from pyfatfs.PyFat import PyFat
 from pyfatfs.PyFatFS import PyFatFS
 
 import flash
-from filter_plugins.pi_payload import Target
+from plugins.filter.pi_payload import Target
 from payload_fixture import TARGET
 from site_config import PiProfile
 import seed
@@ -161,8 +161,6 @@ class Media(unittest.TestCase):
         (self.cache/'base.img.xz').write_bytes(lzma.compress(self.image.read_bytes(), preset=0))
         (self.cache/'ts.tgz').write_bytes(b'fixture')
         (self.cache/'join.key').write_text('x'*20)
-        script = (ROOT/'firstboot.sh').read_bytes()
-        Path('firstboot.sh').write_bytes(script)
         keys = Path('.ssh')
         keys.mkdir()
         settings = dict(TARGET, user='fixture', workspace='/home/fixture/test', hostname='fixture-pi',
@@ -179,9 +177,8 @@ class Media(unittest.TestCase):
             self.assertIn(args[0], ('ssh-keygen', '/sbin/fsck_msdos'))
             return subprocess.CompletedProcess(args, 0)
 
-        with patch('seed.read_wifi', return_value=('fixture',password)), patch('seed.load_profile', return_value=profile), \
-             patch('seed.Path.home', return_value=Path.cwd()), patch('seed.subprocess.run', local):
-            seed.build()
+        with patch('seed.Path.home', return_value=Path.cwd()), patch('seed.subprocess.run', local):
+            seed.build(load_profile=lambda: profile, read_wifi=lambda: ('fixture', password))
             for output in (self.image, self.checksum, self.image.with_suffix('.img.xz')):
                 self.assertEqual(output.stat().st_mode & 0o777, 0o600)
             with PyFatFS(str(self.image), offset=MIB, read_only=True) as fs:
@@ -198,7 +195,7 @@ class Media(unittest.TestCase):
                 self.assertFalse(user['ssh_pwauth'])
             (keys/'second.pub').write_text('ssh-rsa first\nssh-rsa second')
             with self.assertRaisesRegex(SystemExit, 'one SSH'):
-                seed.build()
+                seed.build(load_profile=lambda: profile, read_wifi=lambda: ('fixture', password))
             self.assertFalse(self.checksum.exists())
             self.assertFalse(any(p.is_dir() for p in self.cache.iterdir()))
 

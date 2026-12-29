@@ -1,0 +1,21 @@
+DOCUMENTATION:
+  name: pi_validate_target
+  author: code-is-magic contributors
+  version_added: "1.0.0"
+  short_description: Validate a Pi target
+  description:
+    - Checks the platform, account, workspace, time zone and network inputs before configuration.
+    - An invalid value raises an error naming the field.
+  options:
+    _input:
+      description: A complete target dictionary.
+      type: dict
+      required: true
+EXAMPLES: |
+  - name: Check target metadata offline
+    ansible.builtin.assert:
+      that: pi_target | code_is_magic.pi.pi_validate_target
+RETURN:
+  _value:
+    description: True for valid input.
+    type: bool

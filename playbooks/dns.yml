@@ -1,6 +1,6 @@
 ---
 - name: Deploy Pi-specific Headscale NSS verification and guarded mapping
-  hosts: demo-pi
+  hosts: "{{ pi_host | default('demo-pi') }}"
   become: true
   roles:
-    - pi_control_pin
+    - code_is_magic.pi.pi_control_pin

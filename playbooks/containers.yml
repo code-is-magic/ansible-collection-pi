@@ -1,13 +1,13 @@
 ---
 - name: Stage a clean Python dev container workspace
-  hosts: demo-pi
+  hosts: "{{ pi_host | default('demo-pi') }}"
   gather_facts: false
   pre_tasks:
     - name: Validate the selected development workspace
       ansible.builtin.assert:
         that:
-          - pi_target | pi_validate_target
+          - pi_target | code_is_magic.pi.pi_validate_target
           - inventory_hostname == pi_target.hostname
           - ansible_user == pi_target.user
   roles:
-    - role: pi_workspace
+    - role: code_is_magic.pi.pi_workspace

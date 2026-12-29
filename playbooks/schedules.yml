@@ -1,7 +1,7 @@
 ---
 - name: Converge all project schedules on the provisioned Pi
-  hosts: demo-pi
+  hosts: "{{ pi_host | default('demo-pi') }}"
   become: true
   gather_facts: false
   roles:
-    - pi_schedule
+    - code_is_magic.pi.pi_schedule

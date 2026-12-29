@@ -1,7 +1,7 @@
 ---
 - name: Observe existing Pi jobs and measure selected storage consumers
-  hosts: demo-pi
+  hosts: "{{ pi_host | default('demo-pi') }}"
   become: true
   roles:
-    - pi_telemetry
-    - pi_trends
+    - code_is_magic.pi.pi_telemetry
+    - code_is_magic.pi.pi_trends

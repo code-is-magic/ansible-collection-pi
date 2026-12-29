@@ -287,11 +287,17 @@ def benchmark(base):
 
 if __name__ == '__main__':
     args = sys.argv[1:]
-    if not args:
+    if not args or args == ['--staged']:
         import tempfile
-        with tempfile.TemporaryDirectory() as work:
+        parent = None
+        if args:
+            parent = Path.cwd()
+            if sys.platform != 'linux' or subprocess.check_output(
+                    ['findmnt', '-n', '-T', str(parent), '-o', 'FSTYPE'], text=True).strip() != 'tmpfs':
+                raise SystemExit('Staged benchmark requires a Linux tmpfs working directory')
+        with tempfile.TemporaryDirectory(dir=parent) as work:
             benchmark(Path(work).resolve())
     elif len(args) == 2 and args[0] in ('history','report','collector'):
         worker(args[0],int(args[1]))
     else:
-        raise SystemExit('Usage: python3 tools/benchmark.py')
+        raise SystemExit('Usage: python3 tools/benchmark.py [--staged]')

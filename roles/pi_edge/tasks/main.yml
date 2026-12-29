@@ -31,7 +31,7 @@
 
 - name: Stage edge units
   ansible.builtin.copy:
-    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | pi_render(pi_target) }}"
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: "/etc/systemd/system/{{ item }}"
     owner: root
     group: root
@@ -70,7 +70,7 @@
         ansible_python_interpreter: "{{ ansible_playbook_python }}"
       ansible.builtin.command:
         argv: ["{{ ansible_playbook_python }}", "-I", "-"]
-        stdin: "{{ lookup('ansible.builtin.file', role_path ~ '/files/check_edge.py', rstrip=false) | pi_render(pi_target) }}"
+        stdin: "{{ lookup('ansible.builtin.file', role_path ~ '/files/check_edge.py', rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
       changed_when: false
       timeout: 50
 

@@ -8,7 +8,7 @@ import unittest
 
 import yaml
 
-from filter_plugins.pi_payload import pi_render, pi_validate_target
+from plugins.filter.pi_payload import pi_render, pi_validate_target
 from payload_fixture import controller_sources, ROOT, TARGET, render_file, role_sources, run_payload
 
 
@@ -84,8 +84,8 @@ class Payloads(unittest.TestCase):
             variables = dict(**controller_sources(), pi_target=ALTERNATE, role_path=str(role), demo_sd_daily_gib=2,
                              source=str(script), template=str(role/"templates/reliability.json.j2"),
                              expected=expected)
-            checks = ["pi_target | pi_validate_target",
-                      "(lookup('file',source,rstrip=false) | pi_render(pi_target) | hash('sha256')) == expected",
+            checks = ["pi_target | code_is_magic.pi.pi_validate_target",
+                      "(lookup('file',source,rstrip=false) | code_is_magic.pi.pi_render(pi_target) | hash('sha256')) == expected",
                       "(lookup('template',template) | from_json).files['/usr/local/sbin/demo-history'] == expected"]
             play.write_text(yaml.safe_dump([dict(hosts="localhost", gather_facts=False, vars=variables,
                             tasks=[{"ansible.builtin.assert":{"that":checks}}])]))

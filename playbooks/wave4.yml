@@ -1,6 +1,6 @@
 ---
 - name: Protect optional work and observe database and power health
-  hosts: demo-pi
+  hosts: "{{ pi_host | default('demo-pi') }}"
   become: true
   roles:
-    - pi_ops_evidence
+    - code_is_magic.pi.pi_ops_evidence

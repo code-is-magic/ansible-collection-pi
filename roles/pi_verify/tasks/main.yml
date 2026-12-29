@@ -3,7 +3,7 @@
   ansible.builtin.assert:
     that:
       - pi_verify_image is match('^[a-z0-9./_-]+@sha256:[a-f0-9]{64}$')
-      - pi_target | pi_validate_target
+      - pi_target | code_is_magic.pi.pi_validate_target
 
 - name: Check editor, build chain and isolated Python environment
   ansible.builtin.shell: |

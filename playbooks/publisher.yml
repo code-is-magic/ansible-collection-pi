@@ -1,6 +1,6 @@
 ---
 - name: Publish the last completed local speed measurement
-  hosts: demo-pi
+  hosts: "{{ pi_host | default('demo-pi') }}"
   become: true
   roles:
-    - pi_publisher
+    - code_is_magic.pi.pi_publisher

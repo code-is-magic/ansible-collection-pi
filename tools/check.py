@@ -59,7 +59,7 @@ def ansible() -> None:
     inventory = subprocess.check_output(["ansible-inventory", "-i", "inventory.yml", "--list"])
     validate_inventory(json.loads(inventory))
     plays = sorted(str(path.relative_to(ROOT)) for pattern in ("*.yml", "playbooks/**/*.yml")
-                   for path in ROOT.glob(pattern) if path.name != "inventory.yml")
+                   for path in ROOT.glob(pattern) if path.name not in ("inventory.yml", "galaxy.yml"))
     require(bool(plays), "Missing Ansible plays")
     subprocess.run(["ansible-playbook", "-i", "inventory.yml", "--syntax-check", *plays], check=True)
 
@@ -71,7 +71,7 @@ def scripts() -> None:
     parser = Environment()
     for path in ROOT.glob("roles/*/templates/**/*.j2"):
         parser.parse(path.read_text(), name=str(path), filename=str(path))
-    for pattern in ("*.py", "*.sh", "tools/**/*.py", "roles/*/files/**/*"):
+    for pattern in ("*.py", "*.sh", "plugins/**/*.py", "tools/**/*.py", "roles/*/files/**/*"):
         for path in ROOT.glob(pattern):
             if (not path.is_file() or path.is_symlink() or path.name.startswith('.env')
                     or '__pycache__' in path.parts):

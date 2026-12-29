@@ -10,7 +10,7 @@ from unittest.mock import patch
 import yaml
 
 import wifi_source
-from filter_plugins.pi_payload import Target
+from plugins.filter.pi_payload import Target
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,7 +51,7 @@ class Standalone(unittest.TestCase):
         first = yaml.safe_load((ROOT / "playbooks/ui.yml").read_text())[0]
         self.assertEqual(first["hosts"], "localhost")
         checks = first["tasks"][0]["ansible.builtin.assert"]["that"]
-        self.assertIn("hostvars['demo-pi'].pi_target_enabled | default(false)", checks)
+        self.assertIn("hostvars[pi_host | default('demo-pi')].pi_target_enabled | default(false)", checks)
 
     def test_explicit_input_only(self):
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(SystemExit):

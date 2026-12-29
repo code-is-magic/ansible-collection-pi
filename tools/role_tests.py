@@ -17,7 +17,7 @@ def main() -> None:
         env = dict(HOME=scratch, XDG_CACHE_HOME=scratch + "/cache",
                    PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
                    LANG="en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8",
-                   ANSIBLE_ROLES_PATH=str(ROOT / "roles"),
+                   ANSIBLE_COLLECTIONS_PATH=str(ROOT / ".collections"),
                    ANSIBLE_CONFIG=str(ROOT / "ansible.cfg"),
                    MOLECULE_OFFLINE="true", PI_TEST_ROOT=scratch)
         subprocess.run([program, "--env-file", scratch + "/unused.yml", "test", "--all"],
