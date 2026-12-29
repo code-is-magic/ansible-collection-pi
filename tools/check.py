@@ -24,13 +24,13 @@ def dependencies(docker: bool) -> None:
         try:
             actual = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
-            raise SystemExit(f"Missing {name}. Run make setup.") from None
-        require(actual == pin, f"Expected {name}=={pin}. Run make setup.")
+            raise SystemExit(f"Missing {name}. Run make controller-setup.") from None
+        require(actual == pin, f"Expected {name}=={pin}. Run make controller-setup.")
     for tool in ["sh", "bash", "curl", "xz", "node", "npm"] + (["docker"] if docker else []):
         require(shutil.which(tool) is not None, f"Missing required command {tool}")
     for tool in ("ansible-inventory", "ansible-playbook"):
         require(os.access(Path(sys.executable).with_name(tool), os.X_OK),
-                f"Missing {tool} beside project Python. Run make setup.")
+                f"Missing {tool} beside project Python. Run make controller-setup.")
     if docker:
         endpoint = os.environ.get("DOCKER_HOST") or subprocess.check_output(
             ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], text=True)

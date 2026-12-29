@@ -92,7 +92,7 @@ def main():
     parser.add_argument("--release", action="store_true", help="Package only a clean Git commit")
     revision = clean_revision() if parser.parse_args().release else None
     galaxy = Path(sys.executable).with_name("ansible-galaxy")
-    check(galaxy.is_file(), "Run make setup for ansible-galaxy")
+    check(galaxy.is_file(), "Run make controller-setup for ansible-galaxy")
     config = yaml.safe_load((ROOT/"galaxy.yml").read_text())
     check((config["namespace"],config["name"]) == ("code_is_magic","pi"),"Unexpected collection identity")
     name = f"code_is_magic-pi-{config['version']}.tar.gz"
