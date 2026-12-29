@@ -35,8 +35,8 @@ class Site(unittest.TestCase):
         output = plan()
         self.assertEqual([name for name, _ in tasks(output)], [
             "Require the approved Pi and existing tailnet identity",
-            "pi_health : Verify fresh SSH, root access, services and root filesystem headroom",
-            "pi_health : Check that the exporter serves filesystem data over Headscale"])
+            "code_is_magic.pi.pi_health : Verify fresh SSH, root access, services and root filesystem headroom",
+            "code_is_magic.pi.pi_health : Check that the exporter serves filesystem data over Headscale"])
         self.assertNotIn("localhost", output)
         self.assertIn("demo-pi", output)
 
@@ -55,7 +55,7 @@ class Site(unittest.TestCase):
                 self.assertTrue(all({scope, "managed", "never"} <= tags for _, tags in rows[1:]))
                 if scope == "fleet":
                     # History, reliability and maintenance each select their own timer set.
-                    self.assertEqual(sum(name == "pi_schedule : Render project timers"
+                    self.assertEqual(sum(name == "code_is_magic.pi.pi_schedule : Render project timers"
                                          for name, _ in rows), 3)
                 combined.extend(rows[1:])
         self.assertEqual(combined, selected[1:])
@@ -103,7 +103,7 @@ class Site(unittest.TestCase):
         with patch.dict("os.environ", PI_DEPLOY_TARGET="demo-pi"), self.assertRaises(SystemExit):
             deploy.require_operator()
 
-    @patch.object(deploy, "require_operator", return_value=None)
+    @patch.object(deploy, "require_operator", return_value="demo-pi")
     def test_managed_stops_on_error_and_keeps_successful_phase_log(self, _approved):
         calls = []
         def simulate(argv, **kwargs):

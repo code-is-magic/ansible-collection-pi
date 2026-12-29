@@ -1,7 +1,7 @@
 ---
 - name: Stage and verify the approved Headscale-compatible client
-  hosts: demo-pi
+  hosts: "{{ pi_host | default('demo-pi') }}"
   gather_facts: true
   become: true
   roles:
-    - role: pi_tailscale
+    - role: code_is_magic.pi.pi_tailscale

@@ -4,7 +4,7 @@ import runpy
 import tempfile
 
 import yaml
-from filter_plugins.pi_payload import pi_render
+from plugins.filter.pi_payload import pi_render
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = yaml.safe_load((ROOT/'host_vars/demo-pi.yml').read_text())['pi_target']
@@ -22,7 +22,7 @@ def role_sources(section, root=ROOT):
 def controller_sources():
     """Resolve the source map for localhost fixtures with no inventory directory."""
     text = (ROOT/'group_vars/all/sources.yml').read_text()
-    return yaml.safe_load(text.replace('{{ inventory_dir }}', str(ROOT)))
+    return yaml.safe_load(text.replace('{{ (pi_controller_root | default(inventory_dir)) }}', str(ROOT)))
 
 
 def render_file(path, target=TARGET):

@@ -1,12 +1,12 @@
 ---
 - name: Set up the Pi development environment
-  hosts: demo-pi
+  hosts: "{{ pi_host | default('demo-pi') }}"
   become: true
   pre_tasks:
     - name: Confirm intended device
       ansible.builtin.assert:
         that:
-          - pi_target | pi_validate_target
+          - pi_target | code_is_magic.pi.pi_validate_target
           - inventory_hostname == pi_target.hostname
           - ansible_user == pi_target.user
           - ansible_facts.hostname == pi_target.hostname
@@ -19,11 +19,11 @@
         cache_valid_time: 3600
       tags: [development, remote_ssh, docker_engine]
   roles:
-    - role: development
+    - role: code_is_magic.pi.development
       tags: development
-    - role: remote_ssh
+    - role: code_is_magic.pi.remote_ssh
       remote_ssh_workspace: "{{ pi_target.workspace }}"
       tags: remote_ssh
-    - role: docker_engine
+    - role: code_is_magic.pi.docker_engine
       docker_engine_user: "{{ pi_target.user }}"
       tags: docker_engine

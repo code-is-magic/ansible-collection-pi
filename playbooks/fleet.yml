@@ -1,7 +1,7 @@
 ---
 # Run on an already provisioned Pi. Keep base setup and unrelated timers separate.
 - name: Converge minute history on the intended Pi
-  hosts: demo-pi
+  hosts: "{{ pi_host | default('demo-pi') }}"
   become: true
   gather_facts: true
   pre_tasks:
@@ -9,7 +9,7 @@
       ansible.builtin.assert:
         that:
           - inventory_hostname == pi_target.hostname
-          - pi_target | pi_validate_target
+          - pi_target | code_is_magic.pi.pi_validate_target
           - ansible_facts.hostname == pi_target.hostname
           - ansible_facts.architecture == pi_target.architecture
           - ansible_facts.distribution_release == pi_target.release
@@ -29,7 +29,7 @@
       changed_when: false
       check_mode: false
   roles:
-    - role: pi_schedule
+    - role: code_is_magic.pi.pi_schedule
       scheduled_jobs: [history]
 
 - name: Converge local reliability reporting

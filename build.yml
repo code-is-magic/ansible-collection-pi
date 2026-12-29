@@ -3,7 +3,7 @@
   connection: local
   gather_facts: false
   vars:
-    cache: "{{ playbook_dir }}/.build"
+    cache: "{{ pi_media_root | default(playbook_dir) }}/.build"
   tasks:
     - name: Reject redirected cache or unexpected checksum directory
       ansible.builtin.assert:
@@ -35,7 +35,7 @@
     - name: Expand, customize, read back and repack
       ansible.builtin.command:
         cmd: "{{ ansible_playbook_python }} seed.py"
-        chdir: "{{ playbook_dir }}"
+        chdir: "{{ pi_media_root | default(playbook_dir) }}"
       no_log: true
       diff: false
       changed_when: true

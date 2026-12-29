@@ -1,6 +1,6 @@
 ---
 - name: Test the Pi as the development account in a fresh SSH session
-  hosts: demo-pi
+  hosts: "{{ pi_host | default('demo-pi') }}"
   gather_facts: false
   vars:
     ansible_ssh_args: -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=10
@@ -10,8 +10,8 @@
         that:
           - pi_target_enabled | default(false)
           - pi_target.hostname == inventory_hostname
-          - pi_target | pi_validate_target
+          - pi_target | code_is_magic.pi.pi_validate_target
       tags: always
   roles:
-    - role: pi_verify
+    - role: code_is_magic.pi.pi_verify
       pi_verify_image: hello-world@sha256:8c1bdbe92e92a6c632bd8ece95b3547a40c7607df1e44fd91f649a030a4abdd1

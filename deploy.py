@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-import yaml
+from site_config import inventory_path, operator
 
 ROOT = Path(__file__).resolve().parent
 SCOPES = ROOT / 'roles/pi_ui/files/deploy-scopes.json'
@@ -25,14 +25,14 @@ def revision():
     return short
 
 
-def changed(stats):
-    if not isinstance(stats, dict) or 'demo-pi' not in stats or set(stats) - {'localhost', 'demo-pi'}:
+def changed(stats, host='demo-pi'):
+    if not isinstance(stats, dict) or host not in stats or set(stats) - {'localhost', host}:
         raise SystemExit('Expected one Pi deployment')
     for record in stats.values():
         if not isinstance(record, dict) or any(type(record.get(field)) is not int or record[field] != 0
                                                for field in ('failures', 'unreachable', 'rescued')):
             raise SystemExit('Deployment incomplete')
-    count = stats['demo-pi'].get('changed')
+    count = stats[host].get('changed')
     if type(count) is not int or count < 0:
         raise SystemExit('Missing deployment result count')
     return count
@@ -65,8 +65,16 @@ def play_args(scope):
     return ['playbooks/' + scope + '.yml']
 
 
-def deploy_scope(program, scope, commit, check):
-    ssh = ['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', 'demo-pi',
+def controller_args(program, host):
+    return [program, '-i', str(inventory_path()),
+            '-e', '@' + str(ROOT / 'group_vars/all/sources.yml'),
+            '-e', '@' + str(ROOT / 'group_vars/all/schedules.yml'),
+            '-e', 'pi_host=' + host,
+            '-e', json.dumps({'pi_controller_root': str(ROOT)})]
+
+
+def deploy_scope(program, scope, commit, check, host='demo-pi'):
+    ssh = ['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', host,
            'sudo', '-n', '/usr/local/sbin/demo-release']
     if not check and scope != 'ui':
         subprocess.run([*ssh, 'validate', scope], check=True)
@@ -75,13 +83,13 @@ def deploy_scope(program, scope, commit, check):
         env = dict(os.environ, ANSIBLE_PIPELINING='true',
                    ANSIBLE_CALLBACK_PLUGINS=str(ROOT / 'tools/deploy_callbacks'),
                    ANSIBLE_CALLBACKS_ENABLED='demo_deployment', DEMO_DEPLOY_STATS=str(path))
-        argv = [program, '-i', 'inventory.yml', *play_args(scope)]
+        argv = [*controller_args(program, host), *play_args(scope)]
         if check:
             argv.append('--check')
         run = subprocess.run(argv, cwd=ROOT, env=env)
         if run.returncode or not path.is_file():
             raise SystemExit(f'{scope} failed or did not produce deployment statistics')
-        count = changed(json.loads(path.read_text()))
+        count = changed(json.loads(path.read_text()), host)
     if check or count == 0 or scope == 'ui':
         return  # UI transactions record their own deployment only at confirmation.
     if revision() != commit:
@@ -90,12 +98,8 @@ def deploy_scope(program, scope, commit, check):
 
 
 def require_operator():
-    config = yaml.safe_load((ROOT / "host_vars/demo-pi.yml").read_text())
-    if not (os.environ.get("PI_DEPLOY_TARGET") == "demo-pi"
-            and config.get("pi_target_enabled") is True
-            and config["pi_target"]["hostname"] == "demo-pi"
-            and config["pi_target"]["control_hostname"].split(".")[-2:] != ["example", "org"]):
-        raise SystemExit("Configure a private inventory and explicitly select PI_DEPLOY_TARGET=demo-pi")
+    target, _ = operator()
+    return target.hostname
 
 
 def main():
@@ -104,17 +108,17 @@ def main():
     if args.revision:
         print(commit)
         return
-    require_operator()
+    host = require_operator()
     program = Path(sys.executable).with_name('ansible-playbook')
     if not program.is_file():
         raise SystemExit('Use .venv/bin/python after installing project dependencies')
     for selected in MANAGED if scope == 'managed' else (scope,):
         if revision() != commit:
             raise SystemExit('Checkout changed between deployment scopes.')
-        deploy_scope(program, selected, commit, args.check)
+        deploy_scope(program, selected, commit, args.check, host)
     if scope == 'managed' and not args.check:
         # No deployment event for a read-only end-to-end health check.
-        subprocess.run([program, '-i', 'inventory.yml', 'site.yml'], cwd=ROOT, check=True)
+        subprocess.run([*controller_args(program, host), 'site.yml'], cwd=ROOT, check=True)
 
 
 if __name__ == '__main__':
