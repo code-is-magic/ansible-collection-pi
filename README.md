@@ -20,11 +20,11 @@ make collection-release
 
 ## Install an approved archive
 
-Verify the digest against an independently trusted release record before installation. For the local build, from the repository root run
+Verify the digest against an independently trusted release record before installation. Use `--force` only with the project-local `-p .collections` destination shown below. It replaces the installed copy of `code_is_magic.pi` even when the version number is unchanged, so an older build cannot be silently reused. Run these commands from the repository root.
 
 ```sh
 (cd dist && shasum -a 256 -c code_is_magic-pi-1.0.0.tar.gz.sha256)
-.venv/bin/ansible-galaxy collection install --offline --no-deps \
+.venv/bin/ansible-galaxy collection install --offline --no-deps --force \
   -p .collections dist/code_is_magic-pi-1.0.0.tar.gz
 export ANSIBLE_COLLECTIONS_PATH="$PWD/.collections"
 .venv/bin/ansible-doc -t filter code_is_magic.pi.pi_render
