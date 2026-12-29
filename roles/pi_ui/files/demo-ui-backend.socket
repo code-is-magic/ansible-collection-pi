@@ -1,0 +1,13 @@
+[Unit]
+Description=Private dashboard backend for the Pi reverse proxy
+
+[Socket]
+ListenStream=/run/demo-ui-backend/http.sock
+SocketGroup=nogroup
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+Backlog=32
+
+[Install]
+WantedBy=sockets.target

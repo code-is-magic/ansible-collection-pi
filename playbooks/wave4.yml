@@ -1,0 +1,6 @@
+---
+- name: Protect optional work and observe database and power health
+  hosts: demo-pi
+  become: true
+  roles:
+    - pi_ops_evidence

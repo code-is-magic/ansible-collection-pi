@@ -1,0 +1,55 @@
+---
+- name: Require an installed dashboard and working collector socket
+  ansible.builtin.command:
+    argv: "{{ item }}"
+  loop:
+    - [test, -f, /var/www/demo-ui/current/index.html]
+    - [test, -S, /run/demo-ui-data.sock]
+    - [getent, group, nogroup]
+  changed_when: false
+
+- name: Install the dual transport server without touching the existing worker
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.file', pi_backend_ui_src_dir ~ '/demo-ui', rstrip=false) | pi_render(pi_target) }}"
+    dest: /usr/local/sbin/demo-ui
+    owner: root
+    group: root
+    mode: '0755'
+    validate: /usr/bin/python3 -I -m ast %s
+  register: backend_program
+
+- name: Install the parallel dashboard backend units
+  ansible.builtin.copy:
+    src: "{{ pi_backend_ui_src_dir }}/{{ item }}"
+    dest: "/etc/systemd/system/{{ item | replace('demo-ui.service', 'demo-ui-backend.service') }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [demo-ui-backend.socket, demo-ui.service]
+  register: backend_units
+
+- name: Verify the backend socket and service
+  ansible.builtin.command: systemd-analyze verify demo-ui-backend.socket demo-ui-backend.service
+  changed_when: false
+
+- name: Refresh only the private worker when the program changes
+  ansible.builtin.systemd_service:
+    name: demo-ui-backend.service
+    daemon_reload: true
+    state: stopped
+  when: backend_program.changed or backend_units.changed
+
+- name: Keep the Unix socket directory available before Compose startup
+  ansible.builtin.systemd_service:
+    name: demo-ui-backend.socket
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Verify the backend socket serves the current dashboard and API
+  ansible.builtin.command:
+    argv: [curl, --noproxy, '*', --max-time, '12', --fail, --silent, --show-error,
+           --unix-socket, /run/demo-ui-backend/http.sock, --output, /dev/null,
+           "http://{{ pi_target.magic_dns }}{{ item }}"]
+  loop: [/, /api/status]
+  changed_when: false

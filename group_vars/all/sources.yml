@@ -1,0 +1,19 @@
+---
+# Paths on the controller shared by standalone and bundled component plays.
+pi_schedule_catalog_src: "{{ inventory_dir }}/ui/catalog.json"
+pi_workspace_metadata_src: "{{ inventory_dir }}/templates/python-dev/.devcontainer/devcontainer.json"
+pi_maintenance_dockerfile_src: "{{ inventory_dir }}/roles/speedtest/files/image/Dockerfile"
+
+# Explicit shared payloads. Roles retain control of order, validation and destinations.
+pi_backend_ui_src_dir: "{{ inventory_dir }}/roles/pi_ui/files"
+pi_ops_evidence_sources:
+  telemetry: "{{ inventory_dir }}/roles/pi_telemetry/files/demo-telemetry"
+  maintenance: "{{ inventory_dir }}/roles/pi_maintenance/files/demo-maintenance"
+  trends: "{{ inventory_dir }}/roles/pi_trends/files/demo-trends"
+pi_recovery_lock_sources:
+  demo-restic: "{{ inventory_dir }}/roles/pi_local/files/demo-restic"
+  demo-verify: "{{ inventory_dir }}/roles/pi_local/files/demo-verify"
+  demo-snapshot: "{{ inventory_dir }}/roles/pi_local/files/demo-snapshot"
+  demo-maintenance: "{{ inventory_dir }}/roles/pi_maintenance/files/demo-maintenance"
+pi_reliability_history_src: "{{ inventory_dir }}/roles/pi_schedule/files/demo-history"
+pi_reliability_health_src: "{{ inventory_dir }}/roles/pi_local/files/demo-health"

@@ -1,0 +1,29 @@
+---
+- name: Install the bounded long-range summary helper
+  ansible.builtin.copy:
+    src: demo-trends
+    dest: /usr/local/sbin/demo-trends
+    owner: root
+    group: root
+    mode: '0750'
+    validate: /usr/bin/python3 -I -m ast %s
+
+- name: Link trend refresh to the existing health cadence
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [demo-trends.service, demo-health.service.d/trends.conf]
+  register: trends_units
+
+- name: Load the independent trend service without restarting the timer
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: trends_units.changed
+
+- name: Validate trigger and service
+  ansible.builtin.command: systemd-analyze verify demo-health.service demo-trends.service
+  changed_when: false
+  when: not ansible_check_mode

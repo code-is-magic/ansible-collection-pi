@@ -1,0 +1,39 @@
+---
+# Run on an already provisioned Pi. Keep base setup and unrelated timers separate.
+- name: Converge minute history on the intended Pi
+  hosts: demo-pi
+  become: true
+  gather_facts: true
+  pre_tasks:
+    - name: Check target before changing managed files
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname == pi_target.hostname
+          - pi_target | pi_validate_target
+          - ansible_facts.hostname == pi_target.hostname
+          - ansible_facts.architecture == pi_target.architecture
+          - ansible_facts.distribution_release == pi_target.release
+    - name: Require provisioned backup, health and Docker dependencies
+      ansible.builtin.command:
+        argv: [test, -x, "{{ item }}"]
+      loop:
+        - /usr/local/sbin/demo-restic
+        - /usr/local/sbin/demo-health
+        - /usr/bin/docker
+      changed_when: false
+      check_mode: false
+    - name: Require the existing health and snapshot timers
+      ansible.builtin.command:
+        argv: [systemctl, is-enabled, "{{ item }}"]
+      loop: [demo-health.timer, demo-snapshot.timer]
+      changed_when: false
+      check_mode: false
+  roles:
+    - role: pi_schedule
+      scheduled_jobs: [history]
+
+- name: Converge local reliability reporting
+  ansible.builtin.import_playbook: reliability.yml
+
+- name: Converge maintenance and container history
+  ansible.builtin.import_playbook: maintenance.yml

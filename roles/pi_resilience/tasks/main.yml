@@ -1,0 +1,51 @@
+---
+- name: Require the provisioned Debian Pi
+  ansible.builtin.assert:
+    that:
+      - pi_target | pi_validate_target
+      - inventory_hostname == pi_target.hostname
+      - ansible_facts.hostname == pi_target.hostname
+      - ansible_facts.architecture == pi_target.architecture
+      - ansible_facts.distribution_release == pi_target.release
+
+- name: Require the existing history cadence
+  ansible.builtin.command: systemctl is-enabled demo-history.timer
+  changed_when: false
+  check_mode: false
+
+- name: Install the read-only observer
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-resilience', rstrip=false) | pi_render(pi_target) }}"
+    dest: /usr/local/sbin/demo-resilience
+    owner: root
+    group: root
+    mode: '0750'
+    validate: /usr/bin/python3 -I -m ast %s
+
+- name: Create the existing history job's drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/demo-history.service.d
+    owner: root
+    group: root
+    state: directory
+    mode: '0755'
+
+- name: Stage the observer and optional trigger
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [demo-resilience.service, demo-history.service.d/resilience.conf]
+  register: resilience_units
+
+- name: Load definitions without triggering jobs
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: resilience_units.changed
+
+- name: Verify both definitions without starting them
+  ansible.builtin.command: systemd-analyze verify demo-resilience.service demo-history.service
+  changed_when: false
+  when: not ansible_check_mode

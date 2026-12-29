@@ -1,0 +1,122 @@
+#!/usr/bin/python3 -I
+"""Aggregate a small fixed set of local Tailscale client metrics for Node Exporter."""
+from dataclasses import dataclass
+from decimal import Decimal
+import os
+from pathlib import Path
+import re
+import select
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+OUTPUT = Path("/var/lib/prometheus/node-exporter/tailscaled.prom")
+LIMIT = 65536
+COUNTERS = {f"tailscaled_{direction}_{measure}_total"
+            for direction in ("inbound", "outbound") for measure in ("bytes", "packets")}
+HEALTH = "tailscaled_health_messages"
+ALLOWED = COUNTERS | {HEALTH}
+STAMP = "demo_pi_client_metrics_timestamp_seconds"
+
+
+def probe():
+    deadline = time.monotonic() + 4
+    raw = bytearray()
+    with subprocess.Popen(["/usr/bin/tailscale", "metrics", "print"], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
+                    raise TimeoutError("client metrics timed out")
+                block = os.read(process.stdout.fileno(), 8192)
+                if not block:
+                    break
+                raw.extend(block)
+                if len(raw) > LIMIT:
+                    raise ValueError("client output exceeds bound")
+            if process.wait(timeout=max(0, deadline-time.monotonic())):
+                raise ValueError("client metrics unavailable")
+        finally:
+            if process.poll() is None:
+                process.kill()
+    return raw.decode("utf-8")
+
+
+@dataclass(frozen=True)
+class Sample:
+    family: str
+    label: str
+    count: int
+
+    @classmethod
+    def parse(cls, line):
+        match = re.fullmatch(r'(\w+)[{](path|type)="([^"\\\r\n]{1,128})"[}] +([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]{1,3})?)', line)
+        if not match or len(match[4]) > 40:
+            raise ValueError("unexpected sample")
+        name, key, label, value = match.groups()
+        if name not in ALLOWED or key != ("type" if name == HEALTH else "path"):
+            raise ValueError("unexpected dimension")
+        count = Decimal(value)
+        if not 0 <= count <= 2**64-1 or count != count.to_integral_value():
+            raise ValueError("expected nonnegative whole number")
+        return cls(name, label, int(count))
+
+
+def render(raw, timestamp):
+    seen = set()
+    sums = {}
+    for line in raw.splitlines():
+        if not line or line.startswith("#") or re.split(r"[{\s]", line, maxsplit=1)[0] not in ALLOWED:
+            continue
+        sample = Sample.parse(line)
+        identity = sample.family, sample.label
+        if identity in seen:
+            raise ValueError("duplicate series")
+        seen.add(identity)
+        sums[sample.family] = sums.get(sample.family, 0) + sample.count
+    if not COUNTERS.issubset(sums):
+        raise ValueError("required counters unavailable")
+    sums[STAMP] = timestamp
+    lines = []
+    for name, count in sorted(sums.items()):
+        kind = "counter" if name in COUNTERS else "gauge"
+        lines.extend((f"# TYPE {name} {kind}", f"{name} {count}"))
+    return "\n".join(lines) + "\n"
+
+
+def publish(data):
+    meta = OUTPUT.parent.lstat()
+    if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_mode & 0o022:
+        raise ValueError("collector directory is not trusted")
+    if OUTPUT.is_symlink() or (OUTPUT.exists() and not OUTPUT.is_file()):
+        raise ValueError("unexpected destination")
+    with tempfile.NamedTemporaryFile(mode="w", dir=OUTPUT.parent, delete=False) as temp:
+        try:
+            temp.write(data)
+            temp.flush()
+            os.fchmod(temp.fileno(), 0o644)
+            os.replace(temp.name, OUTPUT)
+        except OSError:
+            os.unlink(temp.name)
+            raise
+
+
+def main():
+    if sys.argv[1:] not in ([], ["--check"]):
+        raise SystemExit("Expected no arguments or --check")
+    try:
+        data = render(probe(), int(time.time()))
+        if len(sys.argv) == 1:
+            publish(data)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"Client metrics unavailable ({type(exc).__name__}). Check tailscale metrics print and collector permissions.",
+              file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,12 @@
+---
+- name: Reject incompatible client artifacts before an upgrade
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Exercise each invalid input separately
+      ansible.builtin.include_tasks: reject.yml
+      loop:
+        - {arch: amd64}
+        - {version: bad}
+        - {digest: bad}

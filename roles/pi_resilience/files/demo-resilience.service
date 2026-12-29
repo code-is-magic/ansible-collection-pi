@@ -1,0 +1,17 @@
+[Unit]
+Description=Observe root mount, SD, clock and patch delivery without the history database
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/demo-resilience
+RuntimeDirectory=demo-resilience
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+TimeoutStartSec=15s
+MemoryMax=64M
+Nice=10
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX

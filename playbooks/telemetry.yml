@@ -1,0 +1,7 @@
+---
+- name: Observe existing Pi jobs and measure selected storage consumers
+  hosts: demo-pi
+  become: true
+  roles:
+    - pi_telemetry
+    - pi_trends

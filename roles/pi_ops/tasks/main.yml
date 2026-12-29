@@ -1,0 +1,122 @@
+---
+- name: Install security updates tooling and node exporter without starting unconfigured services
+  ansible.builtin.apt:
+    name: [unattended-upgrades, prometheus-node-exporter]
+    state: present
+    install_recommends: false
+    lock_timeout: 180
+    policy_rc_d: 101
+
+- name: Restrict automatic updates to Debian security fixes
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/99demo-security
+    mode: '0644'
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      #clear Unattended-Upgrade::Origins-Pattern;
+      #clear Unattended-Upgrade::Allowed-Origins;
+      Unattended-Upgrade::Origins-Pattern {
+        "origin=Debian,codename=trixie-security,label=Debian-Security";
+      };
+      Unattended-Upgrade::Automatic-Reboot "false";
+
+- name: Enable the daily Debian timers
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: [apt-daily.timer, apt-daily-upgrade.timer]
+
+- name: Bind metrics solely to the Pi tailnet address
+  ansible.builtin.lineinfile:
+    path: /etc/default/prometheus-node-exporter
+    regexp: '^ARGS='
+    line: 'ARGS="--web.listen-address={{ pi_target.tailnet_ipv4 }}:9100"'
+    backup: true
+  register: metrics_address
+
+- name: Create node exporter override directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/prometheus-node-exporter.service.d
+    state: directory
+    mode: '0755'
+
+- name: Retry metrics startup until Headscale address is ready
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/prometheus-node-exporter.service.d/parents.conf
+    mode: '0644'
+    content: |
+      [Unit]
+      After=tailscaled.service
+      [Service]
+      Restart=on-failure
+      RestartSec=15s
+  register: metrics_unit
+
+- name: Start exporter with the restricted listener
+  ansible.builtin.systemd_service:
+    name: prometheus-node-exporter
+    state: "{{ 'restarted' if metrics_address.changed or metrics_unit.changed else 'started' }}"
+    daemon_reload: "{{ metrics_unit.changed }}"
+    enabled: true
+
+- name: Check hardware watchdog
+  ansible.builtin.command: cat /sys/class/watchdog/watchdog0/state
+  register: watchdog
+  changed_when: false
+  failed_when: watchdog.stdout != 'active'
+
+- name: Check for existing Docker config
+  ansible.builtin.stat:
+    path: /etc/docker/daemon.json
+  register: daemon_config
+
+- name: Preserve existing Docker options
+  ansible.builtin.slurp:
+    src: /etc/docker/daemon.json
+  register: previous
+  when: daemon_config.stat.exists
+  no_log: true
+
+- name: Validate and stage Docker log limits for the next boot
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    mode: '0600'
+    backup: true
+    validate: /usr/sbin/dockerd --validate --config-file %s
+    content: "{{ (previous.content | b64decode | from_json if daemon_config.stat.exists else {}) | combine(logging_options) | to_nice_json }}\n"
+  vars:
+    logging_options:
+      log-driver: local
+      log-opts:
+        max-file: '3'
+        max-size: 10m
+  no_log: true
+
+- name: Read current Pi boot arguments
+  ansible.builtin.command: cat /boot/firmware/cmdline.txt
+  register: boot_args
+  changed_when: false
+
+- name: Require a single intact kernel command line
+  ansible.builtin.assert:
+    that:
+      - boot_args.stdout_lines | length == 1
+      - "'root=PARTUUID=' in boot_args.stdout"
+      - "'cgroup_disable=memory' not in boot_args.stdout"
+
+# The automatic Ansible backup suffix contains colons, invalid on bootfs.
+- name: Save a FAT-compatible copy before changing boot arguments
+  ansible.builtin.command:
+    cmd: cp /boot/firmware/cmdline.txt /boot/firmware/cmdline.pre-memory
+    creates: /boot/firmware/cmdline.pre-memory
+  when: "'cgroup_enable=memory' not in boot_args.stdout.split()"
+
+- name: Enable Docker memory limits on next Pi boot
+  ansible.builtin.lineinfile:
+    path: /boot/firmware/cmdline.txt
+    regexp: '^.*root=PARTUUID=.*$'
+    line: "{{ boot_args.stdout }} cgroup_enable=memory cgroup_memory=1"
+    backup: false
+  when: "'cgroup_enable=memory' not in boot_args.stdout.split()"

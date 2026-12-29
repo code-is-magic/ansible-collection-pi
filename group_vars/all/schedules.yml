@@ -1,0 +1,33 @@
+---
+# All jobs use the local clock on the target.
+pi_schedule:
+  health:
+    calendar: '*-*-* *:00/5:00'
+  snapshot:
+    calendar: '*-*-* 03:15:00'
+    jitter_seconds: 900
+    catch_up: true
+  speedtest:
+    calendar: '*-*-* 08:00:00'
+  history:
+    calendar: '*-*-* *:*:00'
+  # Optional jobs only become eligible once the owning role installs the unit and program.
+  reliability:
+    calendar: '*-*-* 08:15:00'
+    executable: /usr/local/sbin/demo-report
+  maintenance:
+    calendar: '*-*-* 05:30:00'
+    catch_up: true
+    executable: /usr/local/sbin/demo-maintenance
+  containers:
+    calendar: '*-*-* *:00/15:00'
+    executable: /usr/local/sbin/demo-maintenance
+  docker-cache:
+    calendar: 'Sun *-*-* 04:30:00'
+    executable: /usr/local/sbin/demo-maintenance
+  apt-cache:
+    calendar: '*-*-01 05:00:00'
+    executable: /usr/local/sbin/demo-maintenance
+  control-pin:
+    calendar: '*-*-* 08:05:00'
+    executable: /usr/local/sbin/demo-control-pin

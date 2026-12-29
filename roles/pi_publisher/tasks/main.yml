@@ -1,0 +1,71 @@
+---
+- name: Require the intended Pi
+  ansible.builtin.assert:
+    that:
+      - pi_target | pi_validate_target
+      - inventory_hostname == pi_target.hostname
+      - ansible_facts.hostname == pi_target.hostname
+      - ansible_facts.architecture == pi_target.architecture
+
+- name: Inspect dedicated publisher paths without following links
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+  loop:
+    - /var/lib/demo-published
+    - /var/lib/demo-published/speedtest
+    - /etc/systemd/system/demo-speedtest.service.d
+  register: publisher_paths
+
+- name: Refuse existing links and untrusted directories
+  ansible.builtin.assert:
+    that: not item.stat.exists or (item.stat.isdir and item.stat.uid == 0 and item.stat.mode == '0755')
+  loop: "{{ publisher_paths.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Create root-owned directories for generated data and the service drop-in
+  ansible.builtin.file:
+    path: "{{ item.item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+    follow: false
+  loop: "{{ publisher_paths.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Install the fixed-input speed result publisher
+  ansible.builtin.copy:
+    src: demo-publish-speed
+    dest: /usr/local/sbin/demo-publish-speed
+    owner: root
+    group: root
+    mode: '0750'
+
+- name: Seed the generated copy without running a measurement
+  ansible.builtin.command: /usr/local/sbin/demo-publish-speed
+  register: speed_publish
+  changed_when: speed_publish.stdout == 'published'
+
+- name: Publish only after a successful speed test
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/demo-speedtest.service.d/50-publish.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      [Service]
+      ExecStartPost=!/usr/local/sbin/demo-publish-speed
+  register: speed_hook
+
+- name: Read the drop-in without restarting the test or timer
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: speed_hook.changed
+
+- name: Check the resulting speed-test unit
+  ansible.builtin.command: systemd-analyze verify demo-speedtest.service
+  changed_when: false

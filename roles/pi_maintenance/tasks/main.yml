@@ -1,0 +1,78 @@
+---
+- name: Restrict maintenance to the intended Pi
+  ansible.builtin.assert:
+    that:
+      - pi_target | pi_validate_target
+      - inventory_hostname == pi_target.hostname
+      - ansible_facts.hostname == pi_target.hostname
+      - ansible_facts.architecture == pi_target.architecture
+      - ansible_facts.distribution_release == pi_target.release
+
+- name: Install Debian's local verification engine
+  ansible.builtin.apt:
+    name: ansible-core
+    state: present
+    install_recommends: false
+    lock_timeout: 90
+
+- name: Keep local maintenance state private
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  loop:
+    - /etc/demo-pi
+    - /var/lib/demo-maintenance
+
+- name: Install only the local read-only verification play
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/demo-pi/{{ item }}"
+    owner: root
+    mode: '0600'
+  loop: [audit.cfg, audit.yml]
+
+- name: Validate local audit without loading user or project configuration
+  ansible.builtin.command:
+    chdir: /etc/demo-pi
+    argv:
+      - /usr/bin/env
+      - -i
+      - HOME=/var/lib/demo-maintenance
+      - LC_ALL=C.UTF-8
+      - PATH=/usr/sbin:/usr/bin:/sbin:/bin
+      - ANSIBLE_CONFIG=/etc/demo-pi/audit.cfg
+      - /usr/bin/ansible-playbook
+      - -i
+      - localhost,
+      - --syntax-check
+      - /etc/demo-pi/audit.yml
+  changed_when: false
+
+- name: Install Pi maintenance commands
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-maintenance', rstrip=false) | pi_render(pi_target) }}"
+    dest: /usr/local/sbin/demo-maintenance
+    owner: root
+    mode: '0750'
+
+- name: Install systemd services without starting cleanup
+  ansible.builtin.template:
+    src: service.j2
+    dest: /etc/systemd/system/demo-{{ item }}.service
+    mode: '0644'
+  loop: [maintenance, containers, docker-cache, apt-cache]
+
+- name: Install only expected digests without host or project references
+  ansible.builtin.template:
+    src: public-images.json.j2
+    dest: /etc/demo-pi/public-images.json
+    owner: root
+    mode: '0600'
+
+- name: Record missing initial Docker and APT simulation evidence only
+  ansible.builtin.command: /usr/local/sbin/demo-maintenance baseline
+  register: cache_baseline
+  changed_when: "'baseline recorded' in cache_baseline.stdout"

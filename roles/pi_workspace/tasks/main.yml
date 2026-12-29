@@ -1,0 +1,19 @@
+---
+- name: Require absolute paths without parent traversal
+  ansible.builtin.assert:
+    that:
+      - pi_target.workspace is string and pi_target.workspace is match('^/[^/].*')
+      - "'..' not in pi_target.workspace.split('/')"
+      - pi_workspace_metadata_src is string and pi_workspace_metadata_src is match('^/[^/].*')
+      - "'..' not in pi_workspace_metadata_src.split('/')"
+
+- name: Create workspace without copying provisioning files
+  ansible.builtin.file:
+    path: "{{ pi_target.workspace }}/python-dev/.devcontainer"
+    state: directory
+    mode: '0750'
+- name: Install only the dev container metadata
+  ansible.builtin.copy:
+    src: "{{ pi_workspace_metadata_src }}"
+    dest: "{{ pi_target.workspace }}/python-dev/.devcontainer/devcontainer.json"
+    mode: '0644'

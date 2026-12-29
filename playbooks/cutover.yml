@@ -1,0 +1,15 @@
+---
+- name: Transfer the Pi dashboard port to the tested Traefik bridge
+  hosts: demo-pi
+  become: true
+  gather_facts: true
+  pre_tasks:
+    - name: Confirm the selected interface and target before staging dashboard changes
+      ansible.builtin.assert:
+        that:
+          - pi_target | pi_validate_target
+          - inventory_hostname == pi_target.hostname
+          - ansible_facts.hostname == pi_target.hostname
+          - ansible_facts.tailscale0.ipv4.address == pi_target.tailnet_ipv4
+  roles:
+    - pi_edge

@@ -1,0 +1,13 @@
+[Unit]
+Description=Verify the Pi-local Headscale hostname against public A records and HTTPS
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/demo-control-pin audit
+TimeoutStartSec=60s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/demo-control-pin

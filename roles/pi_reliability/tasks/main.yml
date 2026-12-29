@@ -1,0 +1,86 @@
+---
+- name: Require the intended Pi and a positive daily SD write budget
+  ansible.builtin.assert:
+    that:
+      - pi_target | pi_validate_target
+      - inventory_hostname == pi_target.hostname
+      - demo_sd_daily_gib is integer
+      - 1 <= demo_sd_daily_gib <= 1024
+
+- name: Prepare root-only report directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  loop:
+    - /etc/demo-pi
+    - /var/lib/demo-reliability
+
+- name: Prepare service drop-in directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - /etc/systemd/journald.conf.d
+    - /etc/systemd/system/demo-health.service.d
+
+- name: Stage journal caps without restarting or vacuuming journald
+  ansible.builtin.copy:
+    src: journal.conf
+    dest: /etc/systemd/journald.conf.d/90-demo-size.conf
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Install the report and state recorder
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-report', rstrip=false) | pi_render(pi_target) }}"
+    dest: /usr/local/sbin/demo-report
+    owner: root
+    group: root
+    mode: '0750'
+
+- name: Render expected fingerprints from approved controller files
+  ansible.builtin.template:
+    src: reliability.json.j2
+    dest: /etc/demo-pi/reliability.json
+    owner: root
+    group: root
+    mode: '0600'
+    validate: /usr/bin/python3 -m json.tool %s
+
+- name: Install reliability units
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | pi_render(pi_target) }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - demo-boot.service
+    - demo-observe.service
+    - demo-reliability.service
+    - demo-health.service.d/observe.conf
+  register: reliability_units
+
+- name: Load units without restarting existing services
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: reliability_units.changed
+
+- name: Validate new units
+  ansible.builtin.command: systemd-analyze verify demo-boot.service demo-observe.service demo-reliability.service
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Baseline this boot and observe orderly shutdowns
+  ansible.builtin.systemd_service:
+    name: demo-boot.service
+    enabled: true
+    state: started
+  when: not ansible_check_mode

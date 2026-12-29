@@ -1,0 +1,212 @@
+#!/usr/bin/python3 -I
+"""Small local observations and optional-job preflights on @@pi.hostname@@."""
+from contextlib import closing
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import sys
+import tempfile
+import time
+
+GIB = 1024**3
+DAY = 86400
+STATE = Path("/var/lib/demo-ops")
+RUN = Path("/run/demo-ops")
+DATABASES = {
+    "history": Path("/var/lib/demo-history/history.sqlite3"),
+    "reliability": Path("/var/lib/demo-reliability/records.sqlite3"),
+    "trends": Path("/var/lib/demo-trends/hours.db"),
+    "containers": Path("/var/lib/demo-maintenance/containers.db"),
+}
+
+
+def persist(path, record):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
+        try:
+            json.dump(record, out, allow_nan=False, separators=(",", ":"))
+            out.flush()
+            os.replace(out.name, path)
+        except (OSError, ValueError):
+            os.unlink(out.name)
+            raise
+
+
+def previous(path):
+    if not path.exists():
+        return {}
+    meta = path.lstat()
+    if not stat.S_ISREG(meta.st_mode) or meta.st_size > 32768:
+        raise ValueError("unexpected record")
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict):
+        raise ValueError("invalid record")
+    return data
+
+
+def space(now):
+    fs = os.statvfs("/")
+    free = fs.f_bavail * fs.f_frsize
+    reserve = max(8*GIB, (fs.f_blocks*fs.f_frsize + 9)//10)
+    return dict(ts=now, free_bytes=free, reserve_bytes=reserve, defer=free <= reserve)
+
+
+def guard(job, now):
+    check = space(now)
+    persist(RUN / "space.json", check)
+    if job is None:
+        return 0
+    path = RUN / f"{job}.json"
+    old = previous(path)
+    deferred = check["defer"]
+    evidence = dict(ts=now, deferred=deferred,
+                    last_deferred_ts=now if deferred else old.get("last_deferred_ts"))
+    persist(path, evidence)
+    if deferred:
+        print(f"S10 deferred {job}: filesystem at or below the free-space reserve", file=sys.stderr)
+        return 1
+    return 0
+
+
+def reader(path):
+    if path.parent.is_symlink() or not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("unexpected database path")
+    return sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0.1)
+
+
+def quick_check(path):
+    try:
+        if path.lstat().st_size == 0:
+            return "failed"
+        # Do not attempt recovery or create a shared-memory file for an active transaction.
+        if any(Path(str(path)+suffix).exists() for suffix in ("-wal","-journal","-shm")):
+            return "busy"
+        with closing(reader(path)) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA temp_store=MEMORY")
+            db.execute("PRAGMA cache_size=-1024")
+            deadline = time.monotonic() + 2
+            db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            row = db.execute("PRAGMA quick_check(1)").fetchone()
+            return "ok" if row == ("ok",) else "failed"
+    except sqlite3.Error as exc:
+        code = getattr(exc, "sqlite_errorcode", 0) & 255
+        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT):
+            return "busy"
+        if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            return "failed"
+        print(f"S04 SQLite unavailable ({code})", file=sys.stderr)
+        return "unknown"
+    except (OSError, ValueError) as exc:
+        print(f"S04 database unavailable ({type(exc).__name__})", file=sys.stderr)
+        return "unknown"
+
+
+def integrity(now):
+    path = STATE / "integrity.json"
+    old = previous(path)
+    outcomes = old.get("databases", {})
+    interval = 7*DAY if all(outcomes.get(name) == "ok" for name in DATABASES) else DAY
+    if old and 0 <= now - old["ts"] < interval:
+        return
+    checks = {name: quick_check(file) for name, file in DATABASES.items()}
+    failed = old.get("last_failure", {})
+    for name, result in checks.items():
+        if result == "failed":
+            failed[name] = now
+            print(f"S04 SQLite quick check failed for {name}", file=sys.stderr)
+    persist(path, dict(ts=now, databases=checks, last_failure=failed))
+
+
+@dataclass(frozen=True)
+class Voltage:
+    ts: int
+    boot: str
+    flags: int
+
+    def __post_init__(self):
+        if not (type(self.ts) is int and isinstance(self.boot, str) and 1 <= len(self.boot) <= 64
+                and type(self.flags) is int and 0 <= self.flags < 2**32):
+            raise ValueError("invalid history sample")
+
+
+def count(old, samples, now):
+    state = dict(old)
+    recent = list(state.get("recent", []))
+    for point in samples:
+        if point.ts <= state.get("ts", 0) or point.ts > now:
+            continue
+        live = bool(point.flags & 1)
+        sticky = bool(point.flags & (1 << 16))
+        boot = point.boot != state.get("boot")
+        gap = bool(state) and (boot or point.ts - state["ts"] > 180)
+        if boot:
+            state["boots"] = state.get("boots", 0) + 1
+        # Count only sampled live rising edges. A sticky-only indication has no known start.
+        if live and not state.get("active", False):
+            state["incidents"] = state.get("incidents", 0) + 1
+            state["last_incident_ts"] = point.ts
+            recent.append(point.ts)
+        if (sticky and not live and (boot or not state.get("latched")) and not state.get("active")) or (
+                gap and (live or state.get("active"))):
+            state["uncertain"] = True
+        state.update(ts=point.ts, boot=point.boot, active=live, latched=sticky)
+    if not state:
+        raise ValueError("no voltage readings")
+    if now < state["ts"]:
+        raise ValueError("clock behind voltage checkpoint")
+    state.setdefault("incidents", 0)
+    state.setdefault("last_incident_ts", None)
+    state.setdefault("uncertain", False)
+    state["recent"] = [ts for ts in recent if now-DAY < ts <= now][-720:]
+    state["incidents_24h"] = len(state["recent"])
+    return state
+
+
+def voltage(now):
+    path = STATE / "voltage.json"
+    old = previous(path)
+    with closing(reader(DATABASES["history"])) as db:
+        db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 8192)
+        rows = db.execute("SELECT ts,json_extract(data,'$.boot'),json_extract(data,'$.throttle_flags') "
+                          "FROM readings WHERE ts>? AND ts<=? ORDER BY ts LIMIT 1440",
+                          (old.get("ts", 0), now))
+        state = count(old, (Voltage(*row) for row in rows), now)
+    if not 0 <= now-state["ts"] <= 3600:
+        print("S11 history delayed or backfill incomplete", file=sys.stderr)
+    if state["ts"] - old.get("ts", 0) >= 3600 or any(state[k] != old.get(k) for k in state if k != "ts"):
+        persist(path, state)
+
+
+def main(args):
+    if args not in ([], ["restore"], ["trends"], ["speedtest"]):
+        raise ValueError("invalid request")
+    os.umask(0o077)
+    RUN.mkdir(mode=0o700, exist_ok=True)
+    info = RUN.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ValueError("unsafe runtime directory")
+    now = int(time.time())
+    decision = guard(args[0] if args else None, now)
+    if args:
+        return decision
+    failed = False
+    for issue, check in (("S04", integrity), ("S11", voltage)):
+        try:
+            check(now)
+        except (OSError, TypeError, ValueError, sqlite3.Error, KeyError) as exc:
+            print(f"{issue} unavailable ({type(exc).__name__})", file=sys.stderr)
+            failed = True
+    return int(failed)
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        print(f"Operations check unavailable ({type(exc).__name__})", file=sys.stderr)
+        # ExecCondition treats 255 as an actual failure and 1 as an intentional deferral.
+        raise SystemExit(255)

@@ -1,0 +1,364 @@
+#!/usr/bin/python3
+"""Read-only by default except for local evidence and the two explicit cache jobs."""
+import argparse
+from contextlib import closing
+from dataclasses import dataclass
+from http.client import HTTPException
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.request import Request, urlopen
+
+ROOT = Path('/var/lib/demo-maintenance')
+RESTIC = '/usr/local/sbin/demo-restic'
+LOCK_DIR = '/etc/demo-pi'
+SPACE_GUARD = Path('/usr/local/sbin/demo-ops')
+DAY = 86400
+GIB = 1024 ** 3
+SEMVER = re.compile(r'\d+\.\d+\.\d+')
+DIGEST = re.compile(r'sha256:[a-f0-9]{64}')
+
+
+class Problem(Exception):
+    """Only fixed messages with no potentially sensitive command output."""
+
+
+def run(*args, timeout=40, recovery_fd=None):
+    inherited = ()
+    if recovery_fd is not None:
+        if not args or args[0] != RESTIC:
+            raise Problem('Invalid recovery command')
+        args = (RESTIC, '--locked-fd', str(recovery_fd), *args[1:])
+        inherited = (recovery_fd,)
+    result = subprocess.run(args, capture_output=True, text=True, timeout=timeout,
+                            pass_fds=inherited,
+                            env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin',
+                                 'ANSIBLE_CONFIG': '/etc/demo-pi/audit.cfg',
+                                 'LC_ALL': 'C.UTF-8', 'HOME': str(ROOT), 'ANSIBLE_NOCOLOR': '1'})
+    if result.returncode:
+        raise Problem(f'{Path(args[0]).name} exited {result.returncode}')
+    return result.stdout.strip()
+
+
+def cache_bytes(text):
+    match = re.fullmatch(r'(\d+(?:\.\d+)?)\s*([kKMGT]?)B(?:\s*\(.*\))?', text)
+    if not match:
+        raise Problem('Unexpected Docker cache size')
+    return int(float(match[1]) * 1000 ** (' KMGT'.index(match[2].upper() or ' ')))
+
+
+def docker_cache(dry):
+    rows = run('docker', 'system', 'df', '--format', '{{json .}}')
+    values = [json.loads(line) for line in rows.splitlines()]
+    sizes = [cache_bytes(row['Reclaimable']) for row in values if row['Type'] == 'Build Cache']
+    if len(sizes) != 1:
+        raise Problem('Missing Docker build-cache inventory')
+    threshold = sizes[0] > GIB
+    if threshold and not dry:
+        # Keep a floor even if a newer CLI renamed the flag.
+        help_text = run('docker', 'builder', 'prune', '--help')
+        flag = next((f for f in ('--reserved-space', '--keep-storage') if f in help_text), None)
+        if flag is None:
+            raise Problem('No supported cache floor flag')
+        run('docker', 'builder', 'prune', '--force', '--filter', 'until=720h',
+            flag, str(GIB), timeout=240)
+    return 'ok', {'reclaimable_before_bytes': sizes[0], 'above_floor': threshold,
+                  'prune_invoked': threshold and not dry}
+
+
+def apt_cache(dry):
+    if any(run('systemctl', 'show', '-p', 'ActiveState', '--value', name)
+           not in ('inactive', 'failed') for name in ('apt-daily', 'apt-daily-upgrade')):
+        return 'skipped', {'reason': 'APT busy'}
+    # Autoclean only considers obsolete downloads. APT retains its own lock on execution.
+    args = ['apt-get', '-o', 'DPkg::Lock::Timeout=0']
+    if dry:
+        args.append('--simulate')
+    result = run(*args, 'autoclean', timeout=120)
+    return 'ok', {'archives': sum(line.startswith('Del ') for line in result.splitlines()),
+                  'simulation': dry}
+
+
+def restore(dry):
+    fd = os.open(LOCK_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        result = subprocess.run([RESTIC, '--acquire-only', str(fd)], pass_fds=(fd,),
+                                capture_output=True, timeout=15)
+        if result.returncode == 75:
+            return 'skipped', {'reason': 'S01 recovery lock busy after 10s, retry next maintenance run'}
+        if result.returncode:
+            raise Problem('S01 recovery lock unavailable')
+        return restore_locked(dry, fd)
+    finally:
+        os.close(fd)
+
+
+def restore_locked(dry, fd):
+    # Wave 4 is optional on earlier profiles. Run inside the S01 lock before Restic starts.
+    if not dry and SPACE_GUARD.exists():
+        decision = subprocess.run([SPACE_GUARD, 'restore'], capture_output=True, timeout=5)
+        if decision.returncode == 1:
+            return 'skipped', {'reason': 'S10 free-space reserve, retry next maintenance run'}
+        if decision.returncode:
+            raise Problem('S10 free-space preflight failed')
+    snapshots = json.loads(run(RESTIC, 'snapshots', '--json', '--latest', '1', '--tag', 'demo-local', recovery_fd=fd))
+    if not snapshots:
+        raise Problem('No local snapshots')
+    snapshot = max(snapshots, key=lambda item: item['time'])['id']
+    if not re.fullmatch('[0-9a-f]{64}', snapshot):
+        raise Problem('Invalid snapshot identifier')
+    size = json.loads(run(RESTIC, 'stats', '--json', '--mode', 'restore-size', snapshot, timeout=180, recovery_fd=fd))['total_size']
+    if type(size) is not int or size < 0 or size > 4 * GIB or shutil.disk_usage('/var/tmp').free < size + 8 * GIB:
+        raise Problem('Insufficient space for safe private restore')
+    if dry:
+        return 'ok', {'bytes': size, 'preflight_only': True}
+    with tempfile.TemporaryDirectory(prefix='demo-check-', dir='/var/tmp') as scratch:
+        run(RESTIC, 'check', '--read-data', '--quiet', timeout=1080, recovery_fd=fd)
+        run(RESTIC, 'restore', snapshot, '--target', scratch, '--verify', '--quiet', timeout=1080, recovery_fd=fd)
+        if not (Path(scratch) / '@@pi.relative_workspace@@').is_dir():
+            raise Problem('Workspace absent in restored snapshot')
+    return 'ok', {'bytes': size, 'verified': True}
+
+
+def audit(dry):
+    run('/usr/bin/ansible-playbook', '-i', 'localhost,', '-c', 'local',
+        '--check', '/etc/demo-pi/audit.yml', timeout=180)
+    return 'ok', {'play': 'audit.yml'}
+
+
+@dataclass(frozen=True)
+class Sample:
+    container: str
+    cpu: float
+    memory: float
+
+    @classmethod
+    def parse(cls, line):
+        fields = line.split()
+        if len(fields) != 3 or not re.fullmatch('[a-f0-9]{12,64}', fields[0]):
+            raise Problem('Invalid container stats')
+        if not all(re.fullmatch(r'\d+(?:\.\d+)?%', n) for n in fields[1:]):
+            raise Problem('Invalid container percentage')
+        return cls(fields[0], float(fields[1][:-1]), float(fields[2][:-1]))
+
+
+def workload_samples(samples):
+    # Match only the two managed Compose services. Do not query names or environment.
+    rows = run('docker', 'ps', '--filter', 'label=com.docker.compose.project=demo-proxy',
+               '--format', '{{.ID}} {{.Label "com.docker.compose.service"}}', timeout=6)
+    by_id = {s.container: s for s in samples}
+    groups = {}
+    for line in rows.splitlines():
+        match = re.fullmatch(r'([a-f0-9]{12}) (traefik|files)', line)
+        if match and match[1] in by_id:
+            key = 'proxy' if match[2] == 'traefik' else 'files'
+            groups.setdefault(key, []).append(by_id[match[1]])
+    # A one-to-many match would make memory percentage ambiguous across limits.
+    return {key: values[0] for key, values in groups.items() if len(values) == 1}
+
+
+def containers(dry):
+    raw = run('docker', 'stats', '--no-stream', '--format', '{{.ID}} {{.CPUPerc}} {{.MemPerc}}')
+    samples = [Sample.parse(line) for line in raw.splitlines()]
+    groups = workload_samples(samples) if samples else {}
+    if not dry:
+        now = int(time.time())
+        with closing(sqlite3.connect(ROOT / 'containers.db')) as db, db:
+            db.execute('CREATE TABLE IF NOT EXISTS stats(ts INTEGER, id TEXT, cpu REAL, memory REAL)')
+            db.execute('CREATE INDEX IF NOT EXISTS stats_time ON stats(ts)')
+            db.execute('DELETE FROM stats WHERE ts < ?', (now - 30 * DAY,))
+            db.execute('CREATE TABLE IF NOT EXISTS workloads('
+                       'ts INTEGER, scope TEXT, cpu REAL, memory REAL, PRIMARY KEY(ts,scope))')
+            db.execute('DELETE FROM workloads WHERE ts < ?', (now - 30 * DAY,))
+            db.executemany('INSERT OR REPLACE INTO workloads VALUES(?,?,?,?)',
+                           [(now, key, sample.cpu, sample.memory) for key, sample in groups.items()])
+            db.executemany('INSERT INTO stats VALUES(?,?,?,?)',
+                           [(now, s.container, s.cpu, s.memory) for s in samples])
+    return 'ok', {'running': len(samples), 'peak_cpu_pct': max((s.cpu for s in samples), default=0),
+                  'peak_memory_pct': max((s.memory for s in samples), default=0)}
+
+
+def code_inventory(dry, root=Path('/home/@@pi.user@@/.vscode-server'), proc=Path('/proc')):
+    active = set()
+    for path in proc.glob('[0-9]*/exe'):
+        try:
+            exe = path.readlink()
+        except FileNotFoundError:
+            # Processes and kernel threads can vanish while enumerating /proc.
+            continue
+        if exe.is_relative_to(root):
+            active.update(re.findall('[a-f0-9]{40}', str(exe)))
+    builds = {}
+    for directory in (root / 'bin', root / 'cli/servers'):
+        if not directory.exists() or directory.resolve() != directory:
+            continue
+        for path in directory.iterdir():
+            if path.is_symlink() or not path.is_dir():
+                continue
+            name = path.name.removeprefix('Stable-')
+            if re.fullmatch('[a-f0-9]{40}', name):
+                builds[name] = path.stat().st_mtime
+    stale = sum(ts < time.time() - 30 * DAY and key not in active for key, ts in builds.items())
+    archives = sum(p.is_file() and not p.is_symlink() and p.stat().st_mtime < time.time() - 30 * DAY
+                   for pattern in ('vscode-cli-*.tar.gz', 'bin/*/vscode-server.tar.gz')
+                   for p in root.glob(pattern) if p.resolve().is_relative_to(root))
+    return ('review' if stale or archives else 'ok'), {
+        'builds': len(builds), 'active': len(active), 'older_inactive': stale, 'older_archives': archives}
+
+
+def metadata(url):
+    request = Request(url, headers={'User-Agent': 'demo-maintenance/1'})
+    with urlopen(request, timeout=10) as response:
+        return json.loads(response.read(4 * 1024 * 1024))
+
+
+def public_digest(name):
+    if name == 'python':
+        return metadata('https://hub.docker.com/v2/repositories/library/python/tags/3.13-slim-bookworm/')['digest']
+    if name == 'devcontainer':
+        request = Request('https://mcr.microsoft.com/v2/devcontainers/python/manifests/1-3.13-bookworm',
+                          method='HEAD', headers={'Accept': 'application/vnd.oci.image.index.v1+json, '
+                                                 'application/vnd.docker.distribution.manifest.list.v2+json'})
+        with urlopen(request, timeout=10) as response:
+            return response.headers.get('Docker-Content-Digest')
+    raise Problem('Image outside allowlist')
+
+
+def images(dry):
+    pins = json.loads(Path('/etc/demo-pi/public-images.json').read_text())
+    details = {}
+    for name in ('python', 'devcontainer'):
+        expected = pins[name]
+        if not DIGEST.fullmatch(expected):
+            raise Problem('Invalid pinned digest')
+        try:
+            actual = public_digest(name)
+            if not actual or not DIGEST.fullmatch(actual):
+                raise Problem('No comparable public digest')
+            details[name] = 'current' if expected == actual else 'changed'
+        except (HTTPException, OSError, ValueError, Problem, KeyError, TypeError, AttributeError) as error:
+            print(f'{name} metadata unavailable ({type(error).__name__})', file=sys.stderr)
+            details[name] = 'unknown'
+    status = 'failed' if 'unknown' in details.values() else 'review' if 'changed' in details.values() else 'ok'
+    return status, details
+
+
+def version(text):
+    if not isinstance(text, str) or not SEMVER.fullmatch(text):
+        raise Problem('Invalid tool version')
+    return tuple(map(int, text.split('.')))
+
+
+def newest(name, installed):
+    if name == 'uv':
+        return metadata('https://api.github.com/repos/astral-sh/uv/releases/latest')['tag_name'].removeprefix('v')
+    if name == 'pnpm':
+        return metadata('https://registry.npmjs.org/pnpm/latest')['version']
+    if name == 'node':
+        releases = metadata('https://nodejs.org/dist/index.json')
+        candidates = [r['version'].removeprefix('v') for r in releases if r.get('lts')]
+        return max((v for v in candidates if version(v)[0] == version(installed)[0]), key=version)
+    raise Problem('Dependency outside allowlist')
+
+
+def dependencies(dry):
+    details = {}
+    status = 'ok'
+    for name in ('node', 'pnpm', 'uv'):
+        try:
+            directory = Path('/usr/local/bin', name).resolve(strict=True).relative_to('/opt').parts[0]
+            installed = directory.removeprefix(name + '-')
+            version(installed)
+            available = newest(name, installed)
+            update = version(available) > version(installed)
+            details[name] = dict(installed=installed, latest=available, newer=update)
+            if update and status == 'ok':
+                status = 'review'
+        except (HTTPException, OSError, ValueError, Problem, KeyError, TypeError, AttributeError) as error:
+            print(f'{name} metadata unavailable ({type(error).__name__})', file=sys.stderr)
+            details[name] = 'unknown'
+            status = 'failed'
+    return status, details
+
+
+JOBS = {'maintenance': {'R23': audit, 'R12': restore, 'R25': images, 'R26': code_inventory,
+                        'R27': dependencies},
+        'docker-cache': {'R10': docker_cache}, 'apt-cache': {'R11': apt_cache},
+        'containers': {'R24': containers}}
+
+
+def persist(path, data):
+    with tempfile.NamedTemporaryFile(mode='w', dir=ROOT, delete=False) as output:
+        json.dump(data, output)
+        output.write('\n')
+    os.replace(output.name, path)
+
+
+def baseline():
+    # Do not replace scheduled results, or let a simulation count as a successful cleanup.
+    for ticket, probe in (("R10", docker_cache), ("R11", apt_cache)):
+        path = ROOT / f"baseline-{ticket}.json"
+        if (ROOT / f"{ticket}.json").exists() or path.exists():
+            continue
+        try:
+            status, details = probe(True)
+        except (Problem, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+            print(f"{ticket} baseline unavailable ({type(exc).__name__})", file=sys.stderr)
+            return 1
+        if status != "ok":
+            print(f"{ticket} baseline skipped, retry when idle", file=sys.stderr)
+            return 1
+        persist(path, dict(status="baseline", details=details, ts=int(time.time())))
+        print(f"{ticket} baseline recorded")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('job', choices=[*JOBS, 'report', 'baseline'])
+    parser.add_argument('--dry-run', action='store_true', help='No cleanup, restore or evidence writes')
+    args = parser.parse_args()
+    os.umask(0o077)
+    os.chdir(ROOT)
+    if args.job == 'baseline':
+        if args.dry_run:
+            parser.error("baseline writes simulation evidence, use the individual --dry-run jobs instead")
+        return baseline()
+    if args.job == 'report':
+        for filename in sorted(ROOT.glob('R*.json')):
+            print(filename.stem, filename.read_text().strip())
+        return 0
+    failed = False
+    for ticket, fn in JOBS[args.job].items():
+        path = ROOT / f'{ticket}.json'
+        old = json.loads(path.read_text()) if path.exists() else {}
+        now = int(time.time())
+        last = old.get('last_success', 0)
+        if args.job == 'maintenance' and ticket != 'R23' and 0 <= now - last < 7 * DAY - 3600 and not args.dry_run:
+            continue
+        try:
+            status, details = fn(args.dry_run)
+        except (Problem, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired,
+                sqlite3.Error) as error:
+            # Never emit unchecked command output, URLs, snapshots, or paths.
+            status = 'failed'
+            details = {'error': str(error) if isinstance(error, Problem) else type(error).__name__}
+        record = dict(status=status, details=details, ts=now,
+                      last_success=now if status in ('ok', 'review') else last)
+        if not args.dry_run:
+            persist(path, record)
+        if ticket != 'R24' or args.dry_run or status == 'failed':
+            print(ticket, json.dumps(record))
+        failed |= status == 'failed'
+    return int(failed)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

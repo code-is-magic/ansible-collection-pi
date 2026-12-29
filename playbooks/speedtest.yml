@@ -1,0 +1,6 @@
+---
+- name: Run a bounded speed test once per day
+  hosts: demo-pi
+  become: true
+  roles:
+    - speedtest

@@ -1,0 +1,59 @@
+name: demo-proxy
+x-locked: &locked
+  platform: linux/arm64
+  user: "65534:65534"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  pids_limit: 48
+  restart: "no"
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777"]
+
+services:
+  traefik:
+    <<: *locked
+    image: docker.io/library/traefik:v3.8.3@sha256:f8fd1a477779237aff792056354dabf02f55178bb26a7aef79c8a9dfd7a4d491
+    depends_on: [files]
+    entrypoint: ["/usr/local/bin/traefik"]
+    command: ["--configFile=/etc/traefik/traefik.yml"]
+    mem_limit: 128m
+    networks:
+      private:
+        ipv4_address: @@pi.bridge_proxy@@
+    volumes:
+      - ./traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./routes.yml:/etc/traefik/routes.yml:ro
+  files:
+    <<: *locked
+    image: docker.io/library/nginx:1.31.11-alpine-slim@sha256:5b4629e2c32dfdd9adb46331d0e33917c1645fd8ddac0ff9c970901dcbd6bf1d
+    entrypoint: ["/usr/sbin/nginx"]
+    command: ["-g", "daemon off;"]
+    mem_limit: 48m
+    networks:
+      private:
+        ipv4_address: @@pi.bridge_files@@
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - type: bind
+        source: /var/lib/demo-published/speedtest
+        target: /published
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /run/demo-ui-backend
+        target: /run/demo-ui-backend
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /run/demo-exporter-backend
+        target: /run/demo-exporter-backend
+        read_only: true
+        bind: {create_host_path: false}
+networks:
+  private:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: @@pi.bridge_subnet@@
+          gateway: @@pi.bridge_gateway@@

@@ -1,0 +1,6 @@
+---
+- name: Observe Pi storage, clock and patch delivery
+  hosts: demo-pi
+  become: true
+  roles:
+    - pi_resilience

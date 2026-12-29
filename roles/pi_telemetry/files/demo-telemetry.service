@@ -1,0 +1,19 @@
+[Unit]
+Description=Observe local timer completions and daily allocated storage
+After=demo-health.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/demo-telemetry
+StateDirectory=demo-telemetry
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=90s
+MemoryMax=128M
+Nice=15
+IOSchedulingClass=idle
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX

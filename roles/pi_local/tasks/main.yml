@@ -1,0 +1,78 @@
+---
+- name: Install Debian restic with no external backup client
+  ansible.builtin.apt:
+    name: restic
+    state: present
+    install_recommends: false
+    lock_timeout: 90
+
+- name: Restrict local recovery directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0700'
+    owner: root
+    group: root
+  loop: [/etc/demo-pi, /var/backups/demo-pi]
+
+- name: Detect existing local snapshot repository
+  ansible.builtin.stat:
+    path: /var/backups/demo-pi/config
+  register: snapshot_repo
+
+- name: Generate a private local key for a new repository
+  ansible.builtin.shell: |
+    set -eu
+    umask 077
+    openssl rand -hex -out /etc/demo-pi/restic.key.new 32
+    mv /etc/demo-pi/restic.key.new /etc/demo-pi/restic.key
+  args:
+    creates: /etc/demo-pi/restic.key
+  when: not snapshot_repo.stat.exists
+  no_log: true
+
+- name: Deploy local helper programs
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | pi_render(pi_target) }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    owner: root
+    group: root
+    mode: '0750'
+  loop: [demo-restic, demo-snapshot, demo-health, demo-verify]
+
+- name: Initialize only an empty local repository
+  ansible.builtin.command: /usr/local/sbin/demo-restic init
+  args:
+    creates: /var/backups/demo-pi/config
+
+- name: Verify repository access without exposing the key
+  ansible.builtin.command: /usr/local/sbin/demo-restic snapshots --quiet
+  changed_when: false
+
+- name: Install Pi-only services
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    mode: '0644'
+  loop: [demo-snapshot.service, demo-health.service]
+  register: units
+
+- name: Load systemd units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: units.changed
+
+- name: Take the first snapshot before activating periodic checks
+  ansible.builtin.command: systemctl start demo-snapshot.service
+  args:
+    creates: /var/backups/demo-pi.last-success
+
+- name: Apply the shared Pi schedules
+  ansible.builtin.include_role:
+    name: pi_schedule
+  vars:
+    scheduled_jobs: [snapshot, health, history]
+
+- name: Check health after loading schedules
+  ansible.builtin.command: systemctl start demo-health.service
+  changed_when: false

@@ -1,0 +1,7 @@
+---
+- name: Converge all project schedules on the provisioned Pi
+  hosts: demo-pi
+  become: true
+  gather_facts: false
+  roles:
+    - pi_schedule

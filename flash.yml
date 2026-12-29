@@ -1,0 +1,15 @@
+- name: Write and verify a selected macOS SD card
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Require explicit whole disk identifier
+      ansible.builtin.assert:
+        that:
+          - card is defined
+          - card is match('^disk[1-9][0-9]*$')
+    - name: Write image and compare entire written range
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", flash.py, "{{ card }}"]
+        chdir: "{{ playbook_dir }}"
+      changed_when: true

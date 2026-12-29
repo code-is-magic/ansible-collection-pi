@@ -1,0 +1,193 @@
+#!/usr/bin/python3 -I
+"""Pi-local evidence only. No write probe, package operations or service changes."""
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from zoneinfo import ZoneInfo
+
+STATE = Path("/run/demo-resilience/status.json")
+APT = Path("/var/lib/apt")
+MOUNTS = Path("/proc/1/mountinfo")
+CARD = Path("/sys/class/block/mmcblk0/ro")
+DAY = 86400
+DUBLIN = ZoneInfo("@@pi.timezone@@")
+ERRORS = (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError)
+
+
+def command(*argv):
+    return subprocess.run(argv, capture_output=True, text=True, timeout=3, check=True,
+                          env={"LC_ALL": "C", "TZ": "UTC", "PATH": "/usr/bin:/bin"}).stdout.strip()
+
+
+def root_flags():
+    # The observer's own mount namespace is deliberately read-only. Consult PID 1.
+    with MOUNTS.open() as stream:
+        for line in stream:
+            left, right = line.rstrip().split(" - ", 1)
+            fields = left.split()
+            if fields[4] == "/":
+                mount = fields[5].split(",")
+                superblock = right.split()[2].split(",")
+                if "ro" in mount or "ro" in superblock:
+                    return True
+                if "rw" in mount and "rw" in superblock:
+                    return False
+    raise ValueError("missing root mount flags")
+
+
+def storage():
+    flags = []
+    try:
+        flags.append(root_flags())
+    except ERRORS + (IndexError,) as exc:
+        print(f"S03 root evidence unavailable ({type(exc).__name__})", file=sys.stderr)
+    try:
+        value = CARD.read_text().strip()
+        if value not in ("0","1"):
+            raise ValueError("unexpected SD flag")
+        flags.append(value == "1")
+    except ERRORS as exc:
+        print(f"S03 card evidence unavailable ({type(exc).__name__})", file=sys.stderr)
+    result = True if any(flags) else False if len(flags) == 2 else None
+    return {"state":"failed" if result else "ok" if result is False else "unknown", "read_only":result}
+
+
+def clock(now, mono, old):
+    previous = old.get("clock", {})
+    checked = previous.get("checked")
+    synced = previous.get("synced")
+    if checked is None or not 0 <= mono-checked < 300:
+        checked = mono
+        try:
+            status = command("timedatectl", "show", "--property=NTPSynchronized", "--value")
+            synced = {"yes": True, "no": False}[status]
+        except ERRORS as exc:
+            print(f"S05 clock sync unavailable ({type(exc).__name__})", file=sys.stderr)
+            synced = None
+    row = dict(checked=checked, synced=synced, jump_s=None, unreliable_from=None, unreliable_to=None)
+    if previous.get("jump_at") is not None and 0 <= mono-previous["jump_at"] < DAY:
+        row.update({key:previous[key] for key in ("jump_s","jump_at","unreliable_from","unreliable_to")})
+    if "mono" in old and mono >= old["mono"]:
+        expected = old["ts"] + mono - old["mono"]
+        delta = now - expected
+        if abs(delta) >= 30:
+            row.update(jump_s=delta, jump_at=mono,
+                       unreliable_from=min(old["ts"],now,expected), unreliable_to=max(expected,now))
+    unreliable = row.get("jump_at") is not None and (now <= row["unreliable_to"] or checked <= row["jump_at"])
+    row["state"] = "failed" if unreliable or synced is False else "ok" if synced else "unknown"
+    return row
+
+
+def stamp(path):
+    meta = path.lstat()
+    if not stat.S_ISREG(meta.st_mode):
+        raise ValueError("unexpected stamp")
+    return int(meta.st_mtime)
+
+
+def security_index(now):
+    lists = APT / "lists"
+    release = lists / "deb.debian.org_debian-security_dists_trixie-security_InRelease"
+    if release.is_symlink() or not release.is_file():
+        raise ValueError("missing security release")
+    with release.open("rb") as stream:
+        fields = dict(line.split(": ", 1) for line in stream.read(4096).decode("ascii").splitlines()
+                      if ": " in line)
+    if (fields["Origin"], fields["Label"], fields["Codename"]) != ("Debian","Debian-Security","trixie-security"):
+        raise ValueError("unrecognized security source")
+    indexes = lists.glob("deb.debian.org_debian-security_dists_trixie-security_main_binary-arm64_Packages*")
+    if not any(not p.is_symlink() and p.is_file() and p.stat().st_size for p in indexes):
+        raise ValueError("no ARM64 security index")
+    start, end = [parsedate_to_datetime(fields[name]).timestamp() for name in ("Date","Valid-Until")]
+    return start <= now + 60 and now < end
+
+
+def cycles():
+    text = command("systemctl", "show", "--no-pager", "--property=Id,ActiveState,Result,ExecMainExitTimestamp",
+                   "apt-daily.service", "apt-daily-upgrade.service")
+    result = {}
+    for block in text.split("\n\n"):
+        fields = dict(line.split("=",1) for line in block.splitlines() if "=" in line)
+        raw = fields.get("ExecMainExitTimestamp", "")
+        finished = int(datetime.strptime(raw, "%a %Y-%m-%d %H:%M:%S UTC").replace(
+            tzinfo=timezone.utc).timestamp()) if raw else None
+        result[fields["Id"]] = (fields["ActiveState"], fields["Result"], finished)
+    return result
+
+
+def updates(now):
+    row = dict(state="unknown", index_ts=None, install_ts=None, failed_ts=None)
+    try:
+        observed = cycles()
+        for key, file, unit in (("index_ts","update-stamp","apt-daily.service"),
+                                ("install_ts","upgrade-stamp","apt-daily-upgrade.service")):
+            try:
+                row[key] = stamp(APT / "periodic" / file)
+            except OSError as exc:
+                print(f"S09 {key} unavailable ({type(exc).__name__})", file=sys.stderr)
+            active, result, end = observed[unit]
+            if active == "failed" and not end:
+                row["state"] = "failed"
+            if end and active in ("failed","inactive"):
+                # Debian's daily script can exit successfully after an inner command failed.
+                # A second daily invocation may legitimately skip a completed same-day cycle.
+                no_stamp = (row[key] is not None and
+                            datetime.fromtimestamp(row[key], DUBLIN).date() <
+                            datetime.fromtimestamp(end - 120, DUBLIN).date())
+                if (result != "success" or no_stamp) and (row[key] or 0) < end:
+                    row["failed_ts"] = max(row["failed_ts"] or 0, end)
+                    row["state"] = "failed"
+        if row["state"] == "failed":
+            return row
+        stamps = (row["index_ts"], row["install_ts"])
+        if None in stamps or max(stamps) > now+60:
+            return row
+        row["state"] = "ok" if now-min(stamps) <= 36*3600 and security_index(now) else "stale"
+    except ERRORS as exc:
+        print(f"S09 delivery evidence unavailable ({type(exc).__name__})", file=sys.stderr)
+    return row
+
+
+def collect(now, mono, old):
+    row = dict(ts=now, mono=mono, storage=storage(), clock=clock(now, mono, old))
+    prior = old.get("updates", {})
+    since = mono - prior.get("checked", -3600)
+    if 0 <= since < 3600 and row["clock"].get("jump_at") != mono:
+        row["updates"] = prior
+    else:
+        row["updates"] = dict(updates(now), checked=mono)
+        failed = prior.get("failed_ts")
+        if (row["updates"]["failed_ts"] is None and failed and 0 <= now - failed < DAY):
+            row["updates"]["failed_ts"] = failed
+    return row
+
+
+def main():
+    if len(sys.argv) != 1:
+        raise SystemExit("demo-resilience takes no arguments")
+    os.umask(0o077)
+    old = {}
+    if STATE.exists():
+        try:
+            if STATE.is_symlink() or STATE.stat().st_size > 4096:
+                raise ValueError("unexpected runtime record")
+            old = json.loads(STATE.read_text())
+        except ERRORS as exc:
+            print(f"Discarding invalid runtime state ({type(exc).__name__})", file=sys.stderr)
+    data = collect(int(time.time()), int(time.clock_gettime(time.CLOCK_BOOTTIME)), old)
+    with tempfile.NamedTemporaryFile(mode="w", dir=STATE.parent, delete=False) as stream:
+        json.dump(data, stream, allow_nan=False)
+        stream.write("\n")
+    os.replace(stream.name, STATE)
+
+
+if __name__ == "__main__":
+    main()

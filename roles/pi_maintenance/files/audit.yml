@@ -1,0 +1,27 @@
+---
+- name: Local verification only
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: /usr/bin/python3
+  tasks:
+    - name: Check Pi services and required settings
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      loop:
+        - [systemctl, is-active, ssh.service]
+        - [systemctl, is-active, docker.service]
+        - [systemctl, is-active, tailscaled.service]
+        - [systemctl, is-active, demo-health.timer]
+        - [systemctl, is-active, demo-snapshot.timer]
+        - [systemctl, is-active, demo-history.timer]
+        - [systemctl, is-active, demo-speedtest.timer]
+        - [systemctl, is-active, apt-daily-upgrade.timer]
+        - [/usr/sbin/sshd, -t]
+        - [/usr/sbin/dockerd, --validate, --config-file, /etc/docker/daemon.json]
+        - [grep, -qw, memory, /sys/fs/cgroup/cgroup.controllers]
+        - [grep, -qx, active, /sys/class/watchdog/watchdog0/state]
+      changed_when: false
+      check_mode: false
+      no_log: true

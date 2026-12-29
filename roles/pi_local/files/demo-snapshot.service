@@ -1,0 +1,16 @@
+[Unit]
+Description=Snapshot Pi projects and local configuration
+After=docker.service
+Requires=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/demo-snapshot
+UMask=0077
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=768M
+TimeoutStartSec=45min
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups
+NoNewPrivileges=yes

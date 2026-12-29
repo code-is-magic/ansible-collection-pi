@@ -1,0 +1,29 @@
+---
+- name: Set up the Pi development environment
+  hosts: demo-pi
+  become: true
+  pre_tasks:
+    - name: Confirm intended device
+      ansible.builtin.assert:
+        that:
+          - pi_target | pi_validate_target
+          - inventory_hostname == pi_target.hostname
+          - ansible_user == pi_target.user
+          - ansible_facts.hostname == pi_target.hostname
+          - ansible_facts.architecture == pi_target.architecture
+          - ansible_facts.distribution_major_version == '13'
+      tags: [development, remote_ssh, docker_engine]
+    - name: Refresh Debian package indexes
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+      tags: [development, remote_ssh, docker_engine]
+  roles:
+    - role: development
+      tags: development
+    - role: remote_ssh
+      remote_ssh_workspace: "{{ pi_target.workspace }}"
+      tags: remote_ssh
+    - role: docker_engine
+      docker_engine_user: "{{ pi_target.user }}"
+      tags: docker_engine

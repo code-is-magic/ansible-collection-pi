@@ -1,0 +1,28 @@
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+entryPoints:
+  private:
+    address: "@@pi.bridge_proxy@@:8080"
+    http:
+      sanitizePath: false
+      aliasHeadersStrategy: reject
+      encodedCharacters:
+        allowEncodedBackSlash: false
+        allowEncodedHash: false
+        allowEncodedNullCharacter: false
+        allowEncodedPercent: false
+        allowEncodedQuestionMark: false
+        allowEncodedSemicolon: false
+        allowEncodedSlash: false
+    transport:
+      respondingTimeouts:
+        readTimeout: 10s
+        writeTimeout: 20s
+        idleTimeout: 30s
+providers:
+  file:
+    filename: /etc/traefik/routes.yml
+    watch: false
+log:
+  level: WARN

@@ -1,0 +1,16 @@
+[Unit]
+Description=Relay private metrics requests to the existing Pi exporter
+Requires=demo-exporter-backend.socket
+After=demo-exporter-backend.socket
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=16 --exit-idle-time=60s @@pi.tailnet_ipv4@@:9100
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateDevices=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET
+MemoryMax=32M

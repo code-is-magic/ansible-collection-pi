@@ -1,0 +1,600 @@
+#!/usr/bin/python3
+"""Bounded on-device observations. Bare invocation is read-only."""
+import argparse
+from contextlib import closing
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+
+DAY = 86400
+GIB = 1024**3
+DB = Path("/var/lib/demo-reliability/records.sqlite3")
+STAMP = Path("/run/demo-observe/last")
+CONFIG = Path("/etc/demo-pi/reliability.json")
+HISTORY = Path("/var/lib/demo-history/history.sqlite3")
+HEALTH = Path("/var/lib/prometheus/node-exporter/parents.prom")
+SPEED_DIR = Path("/var/lib/demo-speedtest/results")
+PIN = Path("/var/lib/demo-control-pin/status.json")
+MAINTENANCE = Path("/var/lib/demo-maintenance")
+ROOTS = (Path("/var/log"), Path("/var/cache/apt/archives"),
+         Path("/var/lib/demo-history"), Path("/var/lib/docker/containers"))
+CADENCES = {"R10": 9*DAY, "R11": 35*DAY, "R12": 9*DAY, "R23": 36*3600,
+            "R24": 2700, "R25": 9*DAY, "R26": 9*DAY, "R27": 9*DAY}
+ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RuntimeError,
+          sqlite3.Error, subprocess.SubprocessError)
+
+
+@dataclass(frozen=True)
+class Result:
+    status: str
+    message: str
+    evidence: dict = field(default_factory=dict)
+
+
+def utc(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds")
+
+
+def command(*argv, allowed=(0,)):
+    proc = subprocess.run(argv, timeout=15, text=True, capture_output=True)
+    if proc.returncode not in allowed:
+        raise RuntimeError(f"{argv[0]} failed, exit {proc.returncode}")
+    return proc.stdout.strip()
+
+
+def init(db):
+    db.executescript("""
+      CREATE TABLE IF NOT EXISTS boots (
+        boot TEXT PRIMARY KEY, seen INTEGER, previous TEXT, seconds REAL, stopping INTEGER);
+      CREATE TABLE IF NOT EXISTS failures (
+        unit TEXT, start INTEGER, end INTEGER, outcome TEXT DEFAULT 'open');
+      CREATE UNIQUE INDEX IF NOT EXISTS failed_now ON failures(unit) WHERE end IS NULL;
+      CREATE TABLE IF NOT EXISTS daily (
+        day INTEGER PRIMARY KEY, ts INTEGER, free INTEGER, inode_free INTEGER,
+        inode_total INTEGER, files TEXT, checks TEXT);
+    """)
+
+
+def boot_record(db, boot, now, finish_us):
+    if not db.execute("SELECT 1 FROM boots WHERE boot=?", (boot,)).fetchone():
+        old = db.execute("SELECT stopping FROM boots ORDER BY rowid DESC LIMIT 1").fetchone()
+        previous = "baseline" if not old else ("orderly" if old[0] else "unknown")
+        db.execute("INSERT INTO boots(boot,seen,previous) VALUES(?,?,?)", (boot, now, previous))
+    if finish_us > 0:
+        db.execute("UPDATE boots SET seconds=? WHERE boot=? AND seconds IS NULL",
+                   (finish_us / 1e6, boot))
+
+
+def transitions(db, failed, now, last):
+    opened = {row[0] for row in db.execute("SELECT unit FROM failures WHERE end IS NULL")}
+    if opened and not 0 < now - last <= 900:
+        db.execute("UPDATE failures SET end=coalesce(?,start),outcome='unknown' WHERE end IS NULL",
+                   (last if 0 < last < now else None,))
+        opened.clear()
+    for unit in opened - failed:
+        db.execute("UPDATE failures SET end=?,outcome='recovered' WHERE unit=? AND end IS NULL",
+                   (now, unit))
+    for unit in failed - opened:
+        db.execute("INSERT INTO failures(unit,start) VALUES(?,?)", (unit, now))
+
+
+def observe(db, mode, now):
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    finish = command("systemctl", "show", "--property=FinishTimestampMonotonic", "--value")
+    boot_record(db, boot, now, int(finish or 0))
+    if mode == "stop":
+        if command("systemctl", "is-system-running", allowed=(0, 1)) == "stopping":
+            db.execute("UPDATE boots SET stopping=? WHERE boot=?", (now, boot))
+    if mode == "observe":
+        lines = command("systemctl", "--failed", "--type=service", "--plain", "--no-legend",
+                        "--no-pager", "--full").splitlines()
+        # Hide template instances, which can encode arbitrary paths or other private data.
+        failed = {re.sub(r"@.*\.service$", "@.service", line.split()[0])
+                  for line in lines if line.strip()}
+        transitions(db, failed, now, int(STAMP.stat().st_mtime) if STAMP.exists() else 0)
+        db.commit()
+        STAMP.touch()
+
+
+def reboot_required(run=Path("/run")):
+    marker = run / "reboot-required"
+    try:
+        if not stat.S_ISREG(marker.lstat().st_mode):
+            return Result("unknown", "unexpected reboot marker type")
+        with marker.open("rb") as source:
+            source.read(1)
+    except FileNotFoundError:
+        return Result("ok", "no Debian reboot marker")
+    except OSError:
+        return Result("unknown", "reboot marker unreadable")
+    try:
+        with (run / "reboot-required.pkgs").open("rb") as packages:
+            count = sum(1 for line in packages if line.strip())
+    except OSError:
+        return Result("review", "reboot requested, package count unavailable")
+    return Result("review", f"reboot requested, {count} package entries")
+
+
+def drift(expected):
+    changes = []
+    for name, digest in expected.items():
+        path = Path(name)
+        try:
+            meta = path.lstat()
+            if not stat.S_ISREG(meta.st_mode) or meta.st_size > 2**20:
+                changes.append(f"modified {path.name}")
+            elif hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                changes.append(f"modified {path.name}")
+        except FileNotFoundError:
+            changes.append(f"missing {path.name}")
+        except OSError:
+            changes.append(f"unreadable {path.name}")
+    if not expected:
+        return Result("unknown", "no managed files configured")
+    return Result("review" if changes else "ok", ", ".join(changes) or f"{len(expected)} files match")
+
+
+def writes(amount, seconds, budget, first=None, last=None):
+    if type(amount) is not int or amount < 0 or type(seconds) is not int or not 0 < seconds <= DAY:
+        return Result("unknown" if last is None else "unavailable", "no valid SD counter intervals")
+    if type(budget) is not int or not 1 <= budget <= 1024:
+        raise ValueError("invalid SD budget")
+    coverage = f"{seconds / 3600:.2f} h observed, {DAY - seconds}s uncovered"
+    state = "review" if amount > budget * GIB else ("unknown" if seconds < 0.9 * DAY else "ok")
+    needed = 9*DAY//10
+    if first is not None and last is not None and state == "unknown":
+        state = "learning" if last-first < needed else "unavailable"
+    evidence = dict(ts=last, observed=seconds, required=needed, sd_written_bytes=amount,
+                    sd_observed_seconds=seconds, budget_gib=budget,
+                    earliest_ts=last+needed-seconds if state == "learning" else None)
+    return Result(state, f"{amount/GIB:.3f} GiB written / {budget} GiB daily budget, {coverage}", evidence)
+
+
+def forecast(points):
+    now, free = points[-1]
+    if free <= 8*GIB:
+        return Result("review", "root filesystem already at or below 8 GiB free")
+    span = (now - points[0][0]) / DAY
+    if len(points) < 3 or span < 1.9 or any(not 0 < b[0]-a[0] <= 36*3600
+                                           for a, b in zip(points, points[1:])):
+        return Result("unknown", f"need three consecutive daily samples, {span:.1f} days covered")
+    decline = (points[0][1] - free) / span
+    if decline <= 0:
+        return Result("ok", f"no net decline over {span:.1f} days")
+    days = (free - 8*GIB) / decline
+    return Result("review" if days <= 14 else "ok",
+                  f"estimated {days:.1f} days to 8 GiB free using {span:.1f} days")
+
+
+def inode_status(free, total):
+    if total <= 0 or not 0 <= free <= total:
+        return Result("unknown", "inode counts unavailable")
+    return Result("review" if free * 10 < total else "ok", f"{free}/{total} inodes free")
+
+
+def scan(roots=ROOTS, limit=10000):
+    """Store root-filesystem inode numbers and sizes, never names or file contents."""
+    found = {}
+    root_device = os.stat("/").st_dev
+    def fail(error):
+        raise error
+    for base in roots:
+        if base.is_symlink() or not base.is_dir() or base.is_mount():
+            continue
+        if base.stat().st_dev != root_device:
+            continue
+        for directory, dirs, files, fd in os.fwalk(base, onerror=fail, follow_symlinks=False):
+            limit -= len(files) + len(dirs)
+            if limit < 0:
+                return found, False
+            dirs[:] = [d for d in dirs if not (Path(directory)/d).is_symlink()
+                       and not (Path(directory)/d).is_mount()]
+            for name in files:
+                try:
+                    meta = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    # A rotation during sampling leaves coverage incomplete.
+                    return found, False
+                if (stat.S_ISREG(meta.st_mode) and meta.st_dev == root_device
+                        and meta.st_size >= 16*1024**2):
+                    found[str(meta.st_ino)] = meta.st_size
+    return found, True
+
+
+def growth(old, new, complete, ts=None):
+    if not complete or old is None:
+        return Result("unknown", "incomplete file survey" if not complete else "first size baseline")
+    growing = sum(size - old.get(key, 0) >= 64*1024**2 for key, size in new.items())
+    return Result("review" if growing else "ok", f"{growing} new or growing files (64 MiB threshold)",
+                  dict(observed=2, required=2, ts=ts, growing_files=growing))
+
+
+def dns(sample):
+    states = []
+    fields = []
+    for key in ("dns", "headscale_dns"):
+        state, ms = sample.get(key+"_status"), sample.get(key+"_ms")
+        if state not in ("ok", "timeout", "error") or not isinstance(ms, (float, int)) or ms < 0:
+            return Result("unknown", "waiting for timed DNS observations")
+        states.append(state)
+        fields.append(f"{state} {ms:.0f} ms")
+    running = sample.get("tailscale")
+    if type(running) is not bool:
+        return Result("unknown", "client state unavailable")
+    state = "ok" if states == ["ok", "ok"] and running else "review"
+    extra = ""
+    facts = {"ts": sample.get("ts")}
+    resolver = sample.get("headscale_resolver_status")
+    if resolver in ("ok", "timeout", "error"):
+        facts["resolver_ok"] = int(resolver == "ok")
+        extra += f", DNS-only {resolver}"
+    if type(sample.get("headscale_hosts_override")) is bool:
+        facts["local_override"] = int(sample["headscale_hosts_override"])
+        if facts["local_override"]:
+            extra += ", local hosts mapping"
+            if PIN.exists():
+                audit = json.loads(PIN.read_text())
+                if audit.get("status") != "ok" or not fresh(audit.get("ts"), int(time.time()), 36*3600):
+                    state = "review"
+                    extra += ", check pin audit"
+            else:
+                extra += ", awaiting pin audit"
+    return Result(state, f"example.com {fields[0]}, @@pi.control_hostname@@ {fields[1]}, client running={running}{extra}",
+                  facts)
+
+
+def fresh(stamp, now, age):
+    return type(stamp) is int and 0 <= now - stamp <= age
+
+
+def health(now):
+    values = HEALTH.read_text().splitlines()
+    stamp = next((int(v.split()[1]) for v in values if v.startswith("demo_pi_health_timestamp_seconds ")), 0)
+    healthy = next((v.split()[1] for v in values if v.startswith("demo_pi_healthy ")), None)
+    if not fresh(stamp, now, 900):
+        return Result("stale", "check demo-health.timer")
+    if healthy not in ("0", "1"):
+        return Result("unknown", "invalid health result")
+    failed = [m[1] for line in values if (m := re.fullmatch(
+        r'demo_pi_check_ok\{check="([a-zA-Z0-9_.-]+)"\} 0', line))]
+    return Result("ok" if healthy == "1" else "review",
+                  ", ".join(failed) or f"last health observation {utc(stamp)}")
+
+
+def snapshot(now):
+    stamp = int(Path("/var/backups/demo-pi.last-success").stat().st_mtime)
+    return Result("ok" if fresh(stamp, now, 36*3600) else "stale", f"last local snapshot {utc(stamp)}")
+
+
+def maintenance(issue, now, timers=None):
+    if issue in ("R10", "R11") and not (MAINTENANCE / f"{issue}.json").exists():
+        return pending_cache(issue, now, timers or {})
+    row = json.loads((MAINTENANCE / f"{issue}.json").read_text())
+    if not isinstance(row, dict) or row.get("status") not in ("ok", "failed", "review", "skipped"):
+        return Result("unknown", "invalid maintenance result")
+    if row.get("status") == "failed":
+        return Result("failed", "last run failed, see demo-maintenance report", {"ts": row.get("ts")})
+    if not fresh(row.get("ts"), now, CADENCES[issue]):
+        return Result("stale", "see demo-maintenance report")
+    return Result(row["status"], f"{utc(row['ts'])}, see demo-maintenance report", {"ts": row["ts"]})
+
+
+def checked(label, func, *args):
+    try:
+        return func(*args)
+    except ERRORS as exc:
+        # A malformed report must not print arbitrary source data or hide other findings.
+        print(f"{label} unavailable ({type(exc).__name__})", file=sys.stderr)
+        return Result("unknown", f"check {label} input")
+
+
+def latest_dns(now):
+    with closing(sqlite3.connect(f"file:{HISTORY}?mode=ro", uri=True)) as db:
+        row = db.execute("SELECT ts,data FROM readings ORDER BY ts DESC LIMIT 1").fetchone()
+    if not row or not fresh(row[0], now, 180):
+        return Result("stale", "check demo-history.timer")
+    return dns(json.loads(row[1]))
+
+
+def network(report):
+    losses = []
+    for target in ("gateway", "internet"):
+        item = report["loss"][target]
+        if not 0 <= item["lost"] <= item["sent"]:
+            raise ValueError("invalid loss")
+        losses.append(f"{target} {item['lost']}/{item['sent']} lost")
+    counts = report["classifications"]
+    causes = ", ".join(f"{key}={int(counts[key])}" for key in
+                       ("local_suspected", "upstream_suspected", "resolver_suspected", "ambiguous"))
+    evidence = dict(ts=report.get("last_ts"), samples=report["samples"])
+    for target in ("gateway", "internet"):
+        for metric in ("lost", "sent"):
+            evidence[target+"_"+metric] = report["loss"][target][metric]
+    for key in ("local_suspected", "upstream_suspected", "resolver_suspected", "ambiguous"):
+        evidence[key] = counts[key]
+    state = "review" if (counts["reachable"] < report["samples"] or
+                         evidence["gateway_lost"] or evidence["internet_lost"]) else "ok"
+    if not all(report["loss"][target]["sent"] for target in ("gateway", "internet")):
+        state = "unavailable"
+    return Result(state, f"{report['samples']} samples, " + ", ".join(losses) + ", " + causes, evidence)
+
+
+def journal_limits():
+    expected = {"SystemMaxUse": "128M", "RuntimeMaxUse": "32M"}
+    actual = {}
+    for line in command("systemd-analyze", "cat-config", "systemd/journald.conf").splitlines():
+        name, _, value = line.partition("=")
+        if name.strip() in expected:
+            actual[name.strip()] = value.strip()
+    if actual != expected:
+        return Result("review", "check journald size overrides")
+    return Result("ok", "configured journal caps 128 MiB persistent, 32 MiB runtime")
+
+
+def collect(db, now):
+    config = json.loads(CONFIG.read_text())
+    day = now // DAY
+    fs = os.statvfs("/")
+    free = fs.f_bavail * fs.f_frsize
+    try:
+        files, complete = scan()
+    except OSError as exc:
+        print(f"R13 size survey incomplete ({type(exc).__name__})", file=sys.stderr)
+        files, complete = {}, False
+    results = {
+        "R6": drift(config["files"]),
+        "R9": checked("journald", journal_limits),
+        "R14": inode_status(fs.f_favail, fs.f_files),
+    }
+    timers = next_runs()
+    results.update(rolling(now, timers))
+    db.execute("INSERT OR REPLACE INTO daily VALUES(?,?,?,?,?,?,?)",
+               (day, now, free, fs.f_favail, fs.f_files, json.dumps(files if complete else None), "{}"))
+    due = timers.get("reliability", (None,))[0]
+    results["R8"] = trend(db, now, due)
+    results["R13"] = growth_progress(db, now, due)
+    db.execute("UPDATE daily SET checks=? WHERE day=?",
+               (json.dumps({key: vars(result) for key, result in results.items()}), day))
+    db.execute("DELETE FROM daily WHERE day < ?", (day-89,))
+    db.execute("DELETE FROM failures WHERE end < ?", (now-90*DAY,))
+    db.execute("DELETE FROM boots WHERE seen < ? AND rowid != (SELECT MAX(rowid) FROM boots)",
+               (now-365*DAY,))
+    for key, result in results.items():
+        print(key, result.status, result.message)
+    return int(any(r.status == "failed" for r in results.values()))
+
+
+def next_runs():
+    timers = json.loads(command("systemctl", "list-timers", "--no-pager", "--output=json", "demo-*.timer"))
+    return {row["unit"].removeprefix("demo-").removesuffix(".timer"):
+            (row["next"] // 1000000, row["last"] // 1000000)
+            for row in timers if type(row.get("next")) is int and 0 < row["next"] < 2**63}
+
+
+def pending_cache(issue, now, timers):
+    job, field = ("docker-cache", "reclaimable_before_bytes") if issue == "R10" else ("apt-cache", "archives")
+    due, last = timers.get(job, (0, 0))
+    if last or due <= now:
+        return Result("unavailable", "missing scheduled evidence or inactive timer")
+    path = MAINTENANCE / f"baseline-{issue}.json"
+    evidence = {"earliest_ts": due}
+    if not path.exists():
+        return Result("pending", f"first run due {utc(due)}, preflight not recorded", evidence)
+    raw = json.loads(path.read_text())
+    value = raw["details"][field]
+    if (raw["status"] != "baseline" or type(value) is not int or value < 0
+            or not fresh(raw["ts"], now, CADENCES[issue])):
+        return Result("unavailable", "invalid or stale preflight")
+    evidence.update(ts=raw["ts"], **{field: value})
+    return Result("pending", f"simulation {field}={value}, first run due {utc(due)}", evidence)
+
+
+def speed_progress(speed, now, next_test):
+    status = speed["status"]
+    if status in ("unavailable", "stale", "invalid"):
+        return Result("failed" if status == "invalid" else status, "speed test " + status)
+    if status not in ("ok", "regression", "insufficient_history"):
+        raise ValueError("invalid speed status")
+    latest = speed["latest"]["ts"]
+    # The history reader validates each UTC filename and payload before reporting a baseline.
+    dates = set()
+    if SPEED_DIR.is_symlink() or SPEED_DIR.parent.is_symlink():
+        return Result("failed", "unexpected speed directory")
+    with os.scandir(SPEED_DIR) as entries:
+        for index, entry in enumerate(entries):
+            if index >= 10000:
+                raise ValueError("too many speed files")
+            if entry.is_file(follow_symlinks=False) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d{6}\.\d{6}Z\.json", entry.name):
+                if utc(now//DAY*DAY - 33*DAY)[:10] <= entry.name[:10] <= utc(latest)[:10]:
+                    day = datetime.strptime(entry.name[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                    dates.add(int(day.timestamp())//DAY)
+    last = latest // DAY
+    if last not in dates:
+        return Result("unavailable", "speed results changed during observation")
+    pair = 1 + int(last-1 in dates)
+    baseline = speed["baseline_days"]
+    facts = dict(ts=latest, observed=min(7, baseline)+pair, required=9,
+                 baseline_days=baseline, pair_days=pair, earliest_ts=None)
+    if status == "insufficient_history" and next_test:
+        for n in range(10):
+            candidate = next_test + n*DAY
+            day = candidate//DAY
+            dates.add(day)
+            if day-1 in dates and sum(day-31 <= d < day-1 for d in dates) >= 7:
+                facts["earliest_ts"] = candidate
+                break
+    label = {"ok": "ok", "insufficient_history": "learning", "regression": "review"}[status]
+    return Result(label, f"{status}, {baseline}/7 baseline days, {pair}/2 comparison days", facts)
+
+
+def rolling(now, timers):
+    history = json.loads(command("/usr/local/sbin/demo-history", "summary", "--hours", "24"))
+    speed = checked("R19", speed_progress, history["speed"], now, timers.get("speedtest", (None,))[0])
+    if not fresh(history.get("last_ts"), now, 180):
+        missing = Result("stale" if history.get("last_ts") else "unavailable", "check demo-history.timer")
+        return {"R7": missing, "R15/R16": missing, "R19": speed}
+    with closing(sqlite3.connect(f"file:{HISTORY}?mode=ro", uri=True)) as source:
+        first = source.execute("SELECT MIN(ts) FROM readings").fetchone()[0]
+    budget = json.loads(CONFIG.read_text())["sd_daily_gib"]
+    return {"R7": writes(history["sd_written_bytes"], history["sd_observed_seconds"], budget,
+                         first, history["last_ts"]),
+            "R15/R16": network(history), "R19": speed}
+
+
+def absolute_points(db, ts):
+    # Reconstruct the daily trend from real samples only, preferring the scheduled measurement.
+    day = ts//DAY
+    points = {}
+    with closing(sqlite3.connect(f"file:{HISTORY}?mode=ro", uri=True)) as source:
+        for period in range(day-7, day+1):
+            row = source.execute("SELECT ts,json_extract(data,'$.free_bytes') FROM readings "
+                                 "WHERE ts>=? AND ts<? ORDER BY ts DESC LIMIT 1",
+                                 (period*DAY, min(ts+1, (period+1)*DAY))).fetchone()
+            if row and type(row[1]) is int and row[1] >= 0:
+                points[period] = row
+    for period, stamp, free in db.execute("SELECT day,ts,free FROM daily WHERE day BETWEEN ? AND ?",
+                                          (day-7, day)):
+        points[period] = (stamp, free)
+    return [points[key] for key in sorted(points)]
+
+
+def trend(db, ts, due):
+    points = absolute_points(db, ts)
+    start = 0
+    for idx in range(1, len(points)):
+        if points[idx][0]-points[idx-1][0] > 36*3600 or points[idx][0]//DAY != points[idx-1][0]//DAY+1:
+            start = idx
+    recent = points[start:]
+    outcome = forecast(recent)
+    evidence = dict(observed=len(recent), required=3, ts=ts, earliest_ts=None)
+    status = outcome.status
+    if status == "unknown":
+        status = "unavailable" if start or not due else "learning"
+        if due:
+            evidence["earliest_ts"] = max(due + max(0, 2-len(recent))*DAY, recent[0][0] + int(1.9*DAY))
+            while due < evidence["earliest_ts"]:
+                due += DAY
+            evidence["earliest_ts"] = due
+    elif recent[-1][1] <= 8*GIB:
+        evidence["days_to_floor"] = 0
+    elif recent[0][1] > recent[-1][1]:
+        evidence["days_to_floor"] = round((recent[-1][1]-8*GIB)*(ts-recent[0][0])
+                                           / DAY / (recent[0][1]-recent[-1][1]), 2)
+    return Result(status, f"{len(recent)} daily samples, {outcome.message}", evidence)
+
+
+def growth_progress(db, ts, due):
+    today = ts//DAY
+    observations = dict(db.execute("SELECT day,files FROM daily WHERE day IN (?,?)", (today-1,today)))
+    current = json.loads(observations[today])
+    prior = json.loads(observations.get(today-1, "null"))
+    if current is None:
+        return Result("unavailable", "incomplete file survey", dict(observed=0, required=2, ts=ts))
+    if prior is None:
+        missed = db.execute("SELECT 1 FROM daily WHERE day<? LIMIT 1", (today,)).fetchone()
+        return Result("unavailable" if missed or not due else "learning", "one complete file survey of two",
+                      dict(observed=1, required=2, ts=ts, earliest_ts=due))
+    return growth(prior, current, True, ts)
+
+
+def summary(db, now):
+    rows = {"P4": checked("demo-health", health, now),
+            "P5": checked("snapshot", snapshot, now),
+            "R1": checked("demo-history", latest_dns, now),
+            "R2": reboot_required()}
+    boot = db.execute("SELECT previous,seconds,boot FROM boots ORDER BY rowid DESC LIMIT 1").fetchone()
+    if not boot or boot[2] != Path("/proc/sys/kernel/random/boot_id").read_text().strip():
+        rows["R3"] = rows["R5"] = Result("unknown", "check demo-boot.service")
+    else:
+        rows["R3"] = Result("review" if boot[0] == "unknown" else "ok",
+                            f"previous shutdown evidence {boot[0]}")
+        rows["R5"] = Result("ok", f"startup {boot[1]:.2f}s") if boot[1] else Result("unknown", "startup pending")
+    failed = [r[0] for r in db.execute("SELECT unit FROM failures WHERE end IS NULL LIMIT 10")]
+    if not STAMP.exists() or not fresh(int(STAMP.stat().st_mtime), now, 900):
+        rows["R4"] = Result("stale", "check demo-observe.service")
+    else:
+        rows["R4"] = Result("review" if failed else "ok", ", ".join(failed) or "no failed services")
+    try:
+        timers = next_runs()
+    except ERRORS as exc:
+        print(f"Timer evidence unavailable ({type(exc).__name__})", file=sys.stderr)
+        timers = {}
+    daily = db.execute("SELECT ts,checks FROM daily ORDER BY day DESC LIMIT 1").fetchone()
+    if daily and fresh(daily[0], now, 36*3600):
+        rows["R28"] = Result("ok", f"daily checks at {utc(daily[0])}")
+        for key, value in json.loads(daily[1]).items():
+            rows[key] = Result(**value)
+        due = timers.get("reliability", (None,))[0]
+        rows["R8"] = checked("R8", trend, db, daily[0], due)
+        rows["R13"] = checked("R13", growth_progress, db, daily[0], due)
+    else:
+        rows["R28"] = Result("stale" if daily else "unknown", "check demo-reliability.timer")
+    try:
+        rows.update(rolling(now, timers))
+    except ERRORS as exc:
+        print(f"Live history unavailable ({type(exc).__name__})", file=sys.stderr)
+        for issue in ("R7", "R15/R16", "R19"):
+            rows[issue] = Result("failed", "check demo-history summary")
+    for issue in CADENCES:
+        rows[issue] = checked(issue, maintenance, issue, now, timers)
+    return rows
+
+
+def show(rows, as_json=False):
+    if as_json:
+        print(json.dumps({key: {"status": result.status, "evidence": result.evidence}
+                          for key, result in rows.items()}, allow_nan=False))
+    else:
+        for key, result in rows.items():
+            eta = result.evidence.get("earliest_ts")
+            when = f", earliest estimate {utc(eta)}" if eta and result.status == "learning" else ""
+            print(f"{key:8} {result.status:11} {result.message}{when}")
+    return int(any(result.status not in ("ok", "learning", "pending") for result in rows.values()))
+
+
+def events(db):
+    for seen, previous, seconds in db.execute(
+            "SELECT seen,previous,seconds FROM boots ORDER BY rowid DESC LIMIT 20"):
+        print("R3/R5", utc(seen), "prior shutdown", previous, "boot seconds", seconds or "unknown")
+    for unit, start, end, outcome in db.execute(
+            "SELECT unit,start,end,outcome FROM failures ORDER BY rowid DESC LIMIT 50"):
+        print("R4", unit, utc(start), utc(end) if end else "-", outcome)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", nargs="?", default="summary",
+                        choices=("summary", "json", "events", "collect", "observe", "boot", "stop"))
+    mode = parser.parse_args().mode
+    os.umask(0o077)
+    now = int(time.time())
+    try:
+        if mode in ("summary", "json", "events"):
+            with closing(sqlite3.connect(f"file:{DB}?mode=ro", uri=True)) as db:
+                if mode == "events":
+                    events(db)
+                    return 0
+                return show(summary(db, now), mode == "json")
+        with closing(sqlite3.connect(DB)) as db, db:
+            init(db)
+            if mode == "collect":
+                return collect(db, now)
+            observe(db, mode, now)
+            return 0
+    except ERRORS as exc:
+        print(f"R28 {mode} failed ({type(exc).__name__}). Check reliability database, configuration and inputs.",
+              file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,14 @@
+[Unit]
+Description=Restore the previous Pi dashboard after an interrupted deployment
+After=local-fs.target
+Before=demo-ui.service demo-ui-backend.service
+ConditionPathExists=/var/lib/demo-release/state.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/demo-release recover
+TimeoutStartSec=40s
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

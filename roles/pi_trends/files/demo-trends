@@ -1,0 +1,199 @@
+#!/usr/bin/python3 -I
+"""Cache finished UTC hours from N4 and serve three bounded chart windows."""
+from contextlib import closing
+from dataclasses import dataclass, field
+import json
+import math
+import os
+from pathlib import Path
+import runpy
+import sqlite3
+import stat
+import tempfile
+import time
+
+ROOT = Path('/var/lib/demo-trends')
+SOURCE = Path('/var/lib/demo-history/history.sqlite3')
+TOOL = Path('/usr/local/sbin/demo-history')
+HOUR = 3600
+HOURS = 90 * 24
+BATCH = 7 * 24
+STEPS = {7: 1, 30: 4, 90: 8}
+
+
+@dataclass
+class Bucket:
+    samples: int = 0
+    gap: bool = False
+    totals: list = field(default_factory=lambda: [0.] * 9)
+    counts: list = field(default_factory=lambda: [0] * 9)
+
+    sent: list = field(default_factory=lambda: [0, 0])
+    lost: list = field(default_factory=lambda: [0, 0])
+
+    def probes(self, row):
+        for idx, probes in enumerate((row.gateway_probes, row.internet_probes)):
+            self.sent[idx] += len(probes)
+            self.lost[idx] += probes.count(None)
+
+    def add(self, values, interrupted):
+        self.samples += 1
+        self.gap |= interrupted
+        for i, value in enumerate(values):
+            if type(value) in (float, int) and math.isfinite(value) and 0 <= value < 10**10:
+                self.totals[i] += value
+                self.counts[i] += 1
+
+    def merge(self, other):
+        self.samples += other.samples
+        self.gap |= other.gap or not other.samples
+        for i in range(2):
+            self.sent[i] += other.sent[i]
+            self.lost[i] += other.lost[i]
+        for i, n in enumerate(other.counts):
+            self.totals[i] += other.totals[i]
+            self.counts[i] += n
+
+    def point(self, ts):
+        means = [round(v/n, 2) if n else None for v, n in zip(self.totals, self.counts)]
+        return [ts, self.samples, self.gap, *means]
+
+
+def aggregate(source, start, end, api):
+    slots = {ts: Bucket() for ts in range(start, end, HOUR)}
+    last = None
+    rows = source.execute('SELECT ts,data FROM readings WHERE ts>=? AND ts<? ORDER BY ts LIMIT 11000',
+                          (start-180, end))
+    for idx, (ts, raw) in enumerate(rows):
+        if idx == 10999:
+            raise ValueError('Unexpected history density')
+        row = api['Reading'](**json.loads(raw))
+        if row.ts != ts:
+            raise ValueError('Mismatched observation timestamp')
+        if ts >= start:
+            rates = api['rates'](last, row)
+            gap = last is None or last.boot != row.boot or ts-last.ts > 90
+            link = row.interface[:-1] if row.interface in ('eth0', 'wlan0') else None
+            if last is None or row.interface != last.interface or row.route_changed:
+                link = None
+            # Keep legacy readings when probes were absent. Never substitute a different target.
+            primary = row.internet_ms
+            if row.internet_probes or row.fallback_probes:
+                primary = next((v for v in row.internet_probes if v is not None), None)
+            slots[ts // HOUR * HOUR].probes(row)
+            slots[ts // HOUR * HOUR].add((
+                row.gateway_ms, primary,
+                row.dns_ms if row.dns_status == 'ok' else None,
+                row.headscale_dns_ms if row.headscale_dns_status == 'ok' else None,
+                rates.get(f'{link}_rx_kbps'), rates.get(f'{link}_tx_kbps'),
+                rates.get('cpu_busy_pct'), row.available_kib, row.temperature_c), gap)
+        last = row
+    return slots
+
+
+def refresh(source, cache, now, api):
+    end = now // HOUR * HOUR
+    start = end - HOURS * HOUR
+    cache.execute('CREATE TABLE IF NOT EXISTS hours(ts INTEGER PRIMARY KEY, data TEXT NOT NULL)')
+    known = {r[0] for r in cache.execute("SELECT ts FROM hours WHERE ts>=? AND ts<? "
+                                           "AND json_type(data,'$.sent')='array'", (start, end))}
+    missing = [ts for ts in range(end-HOUR, start-1, -HOUR) if ts not in known]
+    if not missing:
+        return False
+    # Complete newest hours first, then continue backfill on later health ticks.
+    first = source.execute('SELECT min(ts) FROM readings').fetchone()[0]
+    useful = [ts for ts in missing if first is not None and ts+HOUR > first]
+    newest = useful[:BATCH]
+    # Group adjacent hours so each minute is read once, plus a rate baseline.
+    while newest:
+        hi = newest[0] + HOUR
+        lo = newest.pop(0)
+        while newest and newest[0] == lo-HOUR:
+            lo = newest.pop(0)
+        found = aggregate(source, lo, hi, api)
+        cache.executemany('INSERT OR REPLACE INTO hours VALUES(?,?)',
+                          ((ts, json.dumps(vars(bucket))) for ts, bucket in found.items()))
+    # Only the current end matters for a source with no earlier records.
+    if not useful:
+        cache.execute('INSERT OR IGNORE INTO hours VALUES(?,?)', (end-HOUR, json.dumps(vars(Bucket()))))
+    cache.execute('DELETE FROM hours WHERE ts<? OR ts>=?', (start, end))
+    return len(useful) > BATCH
+
+
+def render(cache, now, backfill):
+    end = now // HOUR * HOUR
+    slots = {ts: Bucket(**json.loads(data)) for ts, data in cache.execute('SELECT ts,data FROM hours')}
+    ranges = {}
+    for days, span in STEPS.items():
+        rows = []
+        for ts in range(end-days*24*HOUR, end, span*HOUR):
+            total = Bucket()
+            for offset in range(span):
+                total.merge(slots.get(ts+offset*HOUR, Bucket()))
+            rows.append(total.point(ts))
+        ranges[str(days)] = dict(step=span*HOUR, rows=rows)
+    return dict(ts=now, end=end, ranges=ranges, backfill=backfill)
+
+
+def comparisons(cache, now):
+    end = now // HOUR * HOUR
+    slots = {ts: Bucket(**json.loads(data)) for ts, data in cache.execute(
+        'SELECT ts,data FROM hours WHERE ts>=? AND ts<?', (end-14*24*HOUR, end))}
+
+    def period(hours, offset):
+        bucket = Bucket()
+        for i in range(offset+1, offset+hours+1):
+            bucket.merge(slots.get(end-i*HOUR, Bucket()))
+        values = dict(samples=bucket.samples, counts={})
+        for key, index in (('temperature_c',8), ('cpu_busy_pct',6), ('internet_ms',1), ('gateway_ms',0)):
+            count = bucket.counts[index]
+            values['counts'][key] = count
+            values[key] = round(bucket.totals[index]/count, 2) if count else None
+        for index, target in enumerate(('gateway','internet')):
+            values[target+'_sent'] = bucket.sent[index]
+            values[target+'_lost'] = bucket.lost[index]
+        return values
+
+    windows = {}
+    for hours in (1, 6, 24, 168):
+        window = dict(current=period(hours,0), week=period(hours,168))
+        if hours < 168:
+            window['day'] = period(hours,24)
+        if hours in (1,6):
+            window['hour' if hours == 1 else 'previous'] = period(hours,hours)
+        windows[str(hours)] = window
+    return dict(end=end, windows=windows)
+
+
+def main():
+    os.umask(0o077)
+    now = int(time.time())
+    dest = ROOT / 'trends.json'
+    comparison_path = ROOT / 'comparisons.json'
+    if dest.exists() and comparison_path.exists():
+        previous = json.loads(dest.read_text())
+        if previous['end'] == now // HOUR * HOUR and previous['backfill'] is False:
+            return
+    info = TOOL.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise ValueError('Unexpected history tool permissions')
+    api = runpy.run_path(str(TOOL))
+    with closing(sqlite3.connect(f'file:{SOURCE}?mode=ro', uri=True, timeout=1)) as source, \
+            closing(sqlite3.connect(ROOT/'hours.db')) as cache, cache:
+        source.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 8192)
+        backfill = refresh(source, cache, now, api)
+        payload = json.dumps(render(cache, now, backfill), separators=(',', ':'), allow_nan=False)
+        comparison_data = json.dumps(comparisons(cache, now), separators=(',', ':'), allow_nan=False)
+        if len(payload) > 128*1024 or len(comparison_data) > 65536:
+            raise ValueError('Trend size exceeded')
+    for path, text in ((comparison_path, comparison_data), (dest, payload)):
+        with tempfile.NamedTemporaryFile(mode='w', dir=ROOT, delete=False) as tmp:
+            tmp.write(text)
+        os.replace(tmp.name, path)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, OSError, sqlite3.Error, TypeError, KeyError, ArithmeticError) as exc:
+        raise SystemExit(f'Trends unavailable ({type(exc).__name__}). Check history and cache.') from None

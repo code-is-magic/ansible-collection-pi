@@ -1,0 +1,18 @@
+[Unit]
+Description=Collect the daily @@pi.hostname@@ reliability report
+After=demo-boot.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/demo-report collect
+StateDirectory=demo-reliability
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=120s
+Nice=15
+IOSchedulingClass=idle
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+MemoryMax=192M

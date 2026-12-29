@@ -1,0 +1,88 @@
+---
+- name: Confirm intended Pi address, interface and proxy dependencies
+  ansible.builtin.command:
+    argv: "{{ item }}"
+  loop:
+    - [test, -x, /usr/lib/systemd/systemd-socket-proxyd]
+    - [test, -S, /run/demo-ui-backend/http.sock]
+    - [systemctl, is-active, sys-subsystem-net-devices-tailscale0.device]
+    - [systemctl, is-active, demo-proxy.service]
+    - [systemctl, is-active, demo-ui-backend.socket]
+    - [systemctl, is-enabled, demo-proxy.service]
+    - [test, '!', -e, /run/demo-edge-pending]
+  changed_when: false
+
+- name: Test the onboard bridge before touching the active listener
+  ansible.builtin.command:
+    argv: [curl, --noproxy, '*', --fail, --silent, --show-error, --max-time, '12',
+           --header, 'Host: {{ pi_target.magic_dns }}', --output, /dev/null,
+           "http://{{ pi_target.bridge_proxy }}:8080{{ item }}"]
+  loop: [/, /api/status, /metrics, /speedtest/latest.json]
+  changed_when: false
+
+- name: Install the Pi-local automatic rollback helper
+  ansible.builtin.copy:
+    src: demo-edge-control
+    dest: /usr/local/sbin/demo-edge-control
+    owner: root
+    group: root
+    mode: '0700'
+    validate: /bin/sh -n %s
+
+- name: Stage edge units
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | pi_render(pi_target) }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [demo-edge.socket, demo-edge.service]
+
+- name: Verify and load listener definitions before switching the port
+  ansible.builtin.command:
+    argv: "{{ item }}"
+  loop:
+    - [systemd-analyze, verify, demo-edge.socket, demo-edge.service]
+    - [systemctl, daemon-reload]
+  changed_when: false
+
+- name: Detect an already completed cutover
+  ansible.builtin.command: systemctl is-enabled demo-edge.socket
+  register: edge_state
+  changed_when: false
+  failed_when: edge_state.stdout not in ['enabled', 'disabled']
+
+- name: Change only the HTTP listener and validate through the Mac tailnet
+  block:
+    - name: Arm local failback then transfer port 80 to the interface-bound socket
+      ansible.builtin.command: /usr/local/sbin/demo-edge-control switch
+      when: edge_state.stdout == 'disabled'
+      changed_when: true
+
+    - name: Check enabled listener
+      ansible.builtin.command: systemctl is-active demo-edge.socket
+      changed_when: false
+
+    - name: Confirm remote UI and exact GET and HEAD routes with host isolation
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "-I", "-"]
+        stdin: "{{ lookup('ansible.builtin.file', role_path ~ '/files/check_edge.py', rstrip=false) | pi_render(pi_target) }}"
+      changed_when: false
+      timeout: 50
+
+    - name: Make the verified change persistent and cancel the failback
+      ansible.builtin.command: /usr/local/sbin/demo-edge-control confirm
+      when: edge_state.stdout == 'disabled'
+      changed_when: true
+  rescue:
+    - name: Restore direct dashboard serving for an incomplete switch
+      ansible.builtin.command: /usr/local/sbin/demo-edge-control rollback
+      when: edge_state.stdout == 'disabled'
+      changed_when: true
+    - name: Report failed cutover or post-deployment verification
+      ansible.builtin.fail:
+        msg: "Edge check failed. Inspect demo-ui.socket, demo-edge.socket and demo-proxy.service."

@@ -1,0 +1,62 @@
+#!/usr/bin/python3
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+EXPORT = Path("/var/lib/prometheus/node-exporter/parents.prom")
+STAMP = Path("/var/backups/demo-pi.last-success")
+
+
+def recent(path: Path, now: int) -> bool:
+    return path.is_file() and 0 <= now - path.stat().st_mtime <= 36 * 3600
+
+
+def main() -> int:
+    now = int(time.time())
+    checks: dict[str, bool] = {}
+
+    def command(*args: str) -> str:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=5)
+        if result.returncode:
+            print(f"{args[0]} {args[1]} failed, exit {result.returncode}", file=sys.stderr)
+            return ""
+        return result.stdout.strip()
+
+    for unit in ("ssh.service", "docker.service", "tailscaled.service",
+                 "prometheus-node-exporter.service", "apt-daily-upgrade.timer",
+                 "demo-snapshot.timer"):
+        checks[unit] = command("systemctl", "is-active", unit) == "active"
+    failed = subprocess.run(["systemctl", "--failed", "--no-legend", "--plain"],
+                            check=True, capture_output=True, text=True, timeout=5)
+    checks["systemd"] = not any(line.split() and line.split()[0] != "demo-health.service"
+                                for line in failed.stdout.splitlines())
+    disk = shutil.disk_usage("/")
+    checks["space"] = disk.free >= max(8 * 1024**3, disk.total / 10)
+    checks["snapshot"] = recent(STAMP, now)
+    checks["watchdog"] = Path("/sys/class/watchdog/watchdog0/state").read_text().strip() == "active"
+    checks["temperature"] = int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) < 80000
+    power = command("/usr/bin/vcgencmd", "get_throttled")
+    checks["power"] = power.startswith("throttled=0x") and int(power.split("=")[1], 16) & 15 == 0
+    status = command("/usr/bin/tailscale", "status", "--json")
+    checks["headscale"] = bool(status) and json.loads(status).get("BackendState") == "Running"
+    unhealthy = [key for key, ok in checks.items() if not ok]
+    with tempfile.NamedTemporaryFile(mode="w", dir=EXPORT.parent, delete=False) as out:
+        out.write(f"demo_pi_health_timestamp_seconds {now}\n")
+        out.write(f"demo_pi_healthy {int(not unhealthy)}\n")
+        for name, ok in checks.items():
+            out.write(f'demo_pi_check_ok{{check="{name}"}} {int(ok)}\n')
+        os.fchmod(out.fileno(), 0o644)
+    os.replace(out.name, EXPORT)
+    if unhealthy:
+        print("Failed checks: " + ", ".join(unhealthy), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

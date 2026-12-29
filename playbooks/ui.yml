@@ -1,0 +1,63 @@
+---
+- name: Build the dashboard on the Mac
+  hosts: localhost
+  connection: local
+  any_errors_fatal: true
+  gather_facts: false
+  tasks:
+    - name: Require a real build for a transactional UI deployment
+      ansible.builtin.assert:
+        that:
+          - hostvars['demo-pi'].pi_target_enabled | default(false)
+          - not ansible_check_mode
+          - hostvars['demo-pi'].pi_target | pi_validate_target
+        fail_msg: UI check mode cannot validate a paired release. Run the offline UI tests instead.
+    - name: Resolve the clean, unambiguous controller revision
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", deploy.py, ui.yml, --revision]
+        chdir: "{{ hostvars['demo-pi'].inventory_dir }}"
+      register: ui_revision
+      changed_when: false
+      check_mode: false
+
+    - name: Require dashboard documentation for all scheduled jobs and health checks
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", -m, unittest, discover, -s, tests, -p, test_ui_catalog.py]
+        chdir: "{{ hostvars['demo-pi'].inventory_dir }}"
+      changed_when: false
+      check_mode: false
+
+    - name: Install locked project dependencies and build production files
+      ansible.builtin.command:
+        cmd: "{{ item }}"
+        chdir: "{{ hostvars['demo-pi'].inventory_dir }}/ui"
+      vars:
+        target: "{{ hostvars['demo-pi'].pi_target }}"
+        ui_settings:
+          hostname: "{{ target.hostname }}"
+          user: "{{ target.user }}"
+          workspace: "{{ target.workspace }}"
+          timezone: "{{ target.timezone }}"
+      environment: "{{ {'PI_UI_TARGET': ui_settings | to_json} if item == 'npm run build' else {} }}"
+      loop:
+        - npm ci --ignore-scripts --no-audit --no-fund
+        - npm run build
+      changed_when: false
+
+    - name: Validate static files and compute a release ID
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ hostvars['demo-pi'].inventory_dir }}/ui_release.py"]
+        chdir: "{{ hostvars['demo-pi'].inventory_dir }}/ui/dist"
+      register: ui_build
+      changed_when: false
+      check_mode: false
+
+- name: Activate the on-demand dashboard on the Pi
+  hosts: demo-pi
+  become: true
+  gather_facts: true
+  vars:
+    ui_release: "{{ hostvars['localhost'].ui_build.stdout }}"
+  roles:
+    - role: pi_ui
+      pi_ui_dist_src: "{{ inventory_dir }}/ui/dist"

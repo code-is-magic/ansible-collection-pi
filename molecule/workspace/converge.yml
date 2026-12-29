@@ -1,0 +1,8 @@
+---
+- name: Configure independent development workspaces
+  hosts: editor-a,editor-b
+  connection: local
+  gather_facts: false
+  vars_files: [fixtures.yml]
+  roles:
+    - pi_workspace

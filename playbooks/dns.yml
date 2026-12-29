@@ -1,0 +1,6 @@
+---
+- name: Deploy Pi-specific Headscale NSS verification and guarded mapping
+  hosts: demo-pi
+  become: true
+  roles:
+    - pi_control_pin

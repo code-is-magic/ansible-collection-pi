@@ -1,0 +1,92 @@
+---
+- name: Require the intended Pi and active tailnet
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == pi_target.hostname
+      - ansible_facts.hostname == pi_target.hostname
+      - ansible_facts.architecture == pi_target.architecture
+      - ansible_facts.tailscale0.ipv4.address == pi_target.tailnet_ipv4
+      - pi_target | pi_validate_target
+
+- name: Prepare private pin evidence directory
+  ansible.builtin.file:
+    path: /var/lib/demo-control-pin
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Deploy the bounded control hostname guard
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-control-pin', rstrip=false) | pi_render(pi_target) }}"
+    dest: /usr/local/sbin/demo-control-pin
+    owner: root
+    group: root
+    mode: '0700'
+    validate: /usr/bin/python3 -I -m ast %s
+
+- name: Install daily audit and interrupted-deployment recovery
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [demo-control-pin.service, demo-control-pin-recover.service]
+
+- name: Validate both guard units
+  ansible.builtin.command: systemd-analyze verify demo-control-pin.service demo-control-pin-recover.service
+  changed_when: false
+
+- name: Enable boot recovery for a pending transaction only
+  ansible.builtin.systemd_service:
+    name: demo-control-pin-recover.service
+    daemon_reload: true
+    enabled: true
+
+- name: Prepare separate R17 diagnostics and the daily drift timer
+  ansible.builtin.include_role:
+    name: pi_schedule
+  vars:
+    scheduled_jobs: [history, control-pin]
+
+- name: Verify the public address and stage only the approved mapping under rollback
+  ansible.builtin.command: /usr/local/sbin/demo-control-pin begin
+  register: pin_transaction
+  changed_when: pin_transaction.stdout == 'pending'
+
+- name: Validate the transaction before committing the fallback
+  when: pin_transaction.stdout == 'pending'
+  block:
+    - name: Wait for two new consecutive R17 samples with working OS lookup
+      ansible.builtin.command: /usr/local/sbin/demo-control-pin ready
+      register: pin_ready
+      until: pin_ready.rc == 0
+      retries: 18
+      delay: 8
+      changed_when: false
+
+    - name: Require a second non-multiplexed SSH connection and sudo
+      ansible.builtin.command:
+        argv: [ssh, -o, ControlMaster=no, -o, ControlPath=none, -o, BatchMode=yes,
+               -o, StrictHostKeyChecking=yes, -o, ConnectTimeout=6, "{{ inventory_hostname }}",
+               sudo, -n, id, -u]
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: fresh_login
+      failed_when: fresh_login.rc != 0 or fresh_login.stdout != '0'
+      changed_when: false
+      timeout: 12
+
+    - name: Recheck public records and ordinary HTTPS before cancelling timed rollback
+      ansible.builtin.command: /usr/local/sbin/demo-control-pin confirm
+      changed_when: true
+  rescue:
+    - name: Immediately revoke the pending mapping on verification failure
+      ansible.builtin.command: /usr/local/sbin/demo-control-pin rollback
+      changed_when: true
+    - name: Report failed verification
+      ansible.builtin.fail:
+        msg: Control hostname verification failed. Check R17 samples and rollback status.

@@ -1,0 +1,21 @@
+[Unit]
+Description=Private Pi Traefik and static backend
+Requires=docker.service demo-ui-backend.socket demo-exporter-backend.socket
+After=docker.service tailscaled.service demo-ui-backend.socket demo-exporter-backend.socket
+PartOf=docker.service
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=exec
+WorkingDirectory=/etc/demo-proxy
+ExecStartPre=/usr/bin/timeout 60 /bin/sh -ec 'until ip -4 -o addr show dev tailscale0 | grep -q " inet 100[.]64[.]0[.]13/"; do sleep 2; done'
+ExecStart=/usr/bin/docker compose -p demo-proxy -f compose.yml up --no-color --abort-on-container-exit --force-recreate --pull never
+ExecStop=/usr/bin/docker compose -p demo-proxy -f compose.yml down --timeout 10
+Restart=always
+RestartSec=15s
+TimeoutStartSec=90s
+TimeoutStopSec=45s
+
+[Install]
+WantedBy=multi-user.target

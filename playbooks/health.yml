@@ -1,0 +1,9 @@
+---
+- name: Verify the Pi from a Headscale-connected Mac
+  hosts: demo-pi
+  gather_facts: false
+  vars:
+    ansible_ssh_args: -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=8
+  roles:
+    - role: pi_health
+      pi_health_image: "{{ (lookup('file', pi_workspace_metadata_src) | from_json).image }}"

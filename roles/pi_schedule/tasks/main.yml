@@ -1,0 +1,104 @@
+---
+- name: Validate selected timers
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == pi_target.hostname
+      - scheduled_jobs | default(pi_schedule.keys() | list) | difference(pi_schedule.keys() | list) | length == 0
+      - pi_schedule.keys() | reject('match', '^[a-z][a-z0-9-]*$') | list | length == 0
+
+- name: Inspect optional units for partial rollouts
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/demo-{{ item }}.service"
+    get_checksum: false
+  loop: "{{ scheduled_jobs | default(pi_schedule.keys() | list) }}"
+  when: pi_schedule[item].executable is defined
+  register: pi_schedule_units
+
+- name: Require explicitly selected units and their executables
+  ansible.builtin.command:
+    argv: [test, -x, "{{ pi_schedule[item.item].executable }}"]
+  changed_when: false
+  check_mode: false
+  loop: "{{ pi_schedule_units.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - item.stat is defined
+    - item.stat.exists or scheduled_jobs is defined
+  failed_when: not item.stat.exists or pi_schedule_program.rc != 0
+  register: pi_schedule_program
+
+- name: Select existing schedules and installed optional services
+  ansible.builtin.set_fact:
+    pi_schedule_active: >-
+      {{ scheduled_jobs | default(pi_schedule.keys() | list)
+         | difference(pi_schedule_units.results | selectattr('stat', 'defined')
+                      | rejectattr('stat.exists') | map(attribute='item') | list) | sort }}
+
+- name: Require a dashboard guide for each selected active job
+  ansible.builtin.assert:
+    that:
+      - pi_target | pi_validate_target
+      - item in documented_jobs
+    fail_msg: "Missing guide for demo-{{ item }}.timer. Add an entry with timer={{ item }} to ui/catalog.json."
+    quiet: true
+  vars:
+    guide: "{{ lookup('ansible.builtin.file', pi_schedule_catalog_src) | from_json }}"
+    documented_jobs: "{{ guide.values() | map(attribute='timer') | list }}"
+  loop: "{{ pi_schedule_active }}"
+
+- name: Check every calendar before making changes
+  ansible.builtin.command:
+    argv: [systemd-analyze, calendar, "{{ pi_schedule[item].calendar }}"]
+  loop: "{{ pi_schedule_active }}"
+  changed_when: false
+
+- name: Install local history collector and reader
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-history', rstrip=false) | pi_render(pi_target) }}"
+    dest: /usr/local/sbin/demo-history
+    mode: '0750'
+    owner: root
+  when: "'history' in pi_schedule_active"
+
+- name: Install history and speed-test service definitions
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-' ~ item ~ '.service', rstrip=false) | pi_render(pi_target) }}"
+    dest: "/etc/systemd/system/demo-{{ item }}.service"
+    mode: '0644'
+  loop: "{{ pi_schedule_active }}"
+  when: item in ['history', 'speedtest']
+
+- name: Render project timers
+  ansible.builtin.template:
+    src: timer.j2
+    dest: "/etc/systemd/system/demo-{{ item }}.timer"
+    mode: '0644'
+  loop: "{{ pi_schedule_active }}"
+  register: timers
+
+- name: Load installed definitions without restarting running services
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+- name: Verify timer and matching service units
+  ansible.builtin.command: "systemd-analyze verify demo-{{ item }}.timer demo-{{ item }}.service"
+  changed_when: false
+  loop: "{{ pi_schedule_active }}"
+
+- name: Enable timers and restart only changed schedules
+  ansible.builtin.systemd_service:
+    name: "demo-{{ item.item }}.timer"
+    enabled: true
+    state: "{{ 'restarted' if item.changed else 'started' }}"
+  loop: "{{ timers.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Retire the previous managed speed test cron entry
+  ansible.builtin.cron:
+    name: Demo Pi daily network speed
+    cron_file: demo-speedtest
+    user: "{{ pi_target.user }}"
+    state: absent
+  when: "'speedtest' in pi_schedule_active"

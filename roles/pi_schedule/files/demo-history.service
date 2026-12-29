@@ -1,0 +1,15 @@
+[Unit]
+Description=Record Pi connectivity and resource history
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/demo-history collect
+StateDirectory=demo-history
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=45s
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

@@ -1,0 +1,7 @@
+---
+- name: Require approved architecture and immutable Tailscale release inputs
+  ansible.builtin.assert:
+    that:
+      - pi_target.architecture == 'aarch64'
+      - pi_tailscale_version is string and pi_tailscale_version is match('^[0-9]+[.][0-9]+[.][0-9]+$')
+      - pi_tailscale_sha256 is string and pi_tailscale_sha256 is match('^[0-9a-f]{64}$')

@@ -1,0 +1,32 @@
+---
+- name: Require a valid workspace
+  ansible.builtin.assert:
+    that:
+      - remote_ssh_workspace is string
+      - remote_ssh_workspace is match('^(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+$')
+- name: Install Remote SSH server prerequisites
+  ansible.builtin.apt:
+    name: [bash, ca-certificates, curl, wget, tar, gzip, libc6, libstdc++6, openssh-server]
+    state: present
+    install_recommends: false
+- name: Ensure SSH starts at boot
+  ansible.builtin.systemd_service:
+    name: ssh
+    enabled: true
+    state: started
+- name: Check SSH forwarding for VS Code
+  ansible.builtin.command: /usr/sbin/sshd -T
+  changed_when: false
+  register: ssh_settings
+  check_mode: false
+- name: Require TCP forwarding
+  ansible.builtin.assert:
+    that:
+      - "'allowtcpforwarding yes' in ssh_settings.stdout_lines"
+      - "'disableforwarding no' in ssh_settings.stdout_lines"
+- name: Create the remote development workspace
+  become: false
+  ansible.builtin.file:
+    path: "{{ remote_ssh_workspace }}"
+    state: directory
+    mode: '0750'

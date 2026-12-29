@@ -1,0 +1,18 @@
+{% set sources = {
+  '/usr/local/sbin/demo-report': role_path ~ '/files/demo-report',
+  '/usr/local/sbin/demo-health': pi_reliability_health_src,
+  '/usr/local/sbin/demo-history': pi_reliability_history_src,
+  '/etc/systemd/journald.conf.d/90-demo-size.conf': role_path ~ '/files/journal.conf',
+  '/etc/systemd/system/demo-health.service.d/observe.conf': role_path ~ '/files/demo-health.service.d/observe.conf',
+  '/etc/systemd/system/demo-reliability.service': role_path ~ '/files/demo-reliability.service',
+  '/etc/systemd/system/demo-boot.service': role_path ~ '/files/demo-boot.service',
+  '/etc/systemd/system/demo-observe.service': role_path ~ '/files/demo-observe.service'
+} %}
+{
+  "sd_daily_gib": {{ demo_sd_daily_gib }},
+  "files": {
+{% for dest, source in sources.items() %}
+    "{{ dest }}": "{{ lookup('ansible.builtin.file', source, rstrip=false) | pi_render(pi_target) | hash('sha256') }}"{{ ',' if not loop.last else '' }}
+{% endfor %}
+  }
+}

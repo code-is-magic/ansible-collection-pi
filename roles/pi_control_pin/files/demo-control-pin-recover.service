@@ -1,0 +1,9 @@
+[Unit]
+Description=Revert an unconfirmed Pi hostname override after interrupted deployment
+After=local-fs.target cloud-init-local.service
+ConditionPathExists=/var/lib/demo-control-pin/pending
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/demo-control-pin timeout
+[Install]
+WantedBy=multi-user.target

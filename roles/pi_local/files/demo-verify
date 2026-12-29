@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+# Keep fd 9 open until all commands and cleanup finish, including snapshot retention.
+exec 9</etc/demo-pi
+/usr/local/sbin/demo-restic --acquire-only 9
+restic=(/usr/local/sbin/demo-restic --locked-fd 9)
+"${restic[@]}" check --read-data
+scratch=$(mktemp -d /var/tmp/demo-restore.XXXXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+"${restic[@]}" restore latest --tag demo-local --target "$scratch" --verify --quiet
+for path in /boot/firmware/cmdline.txt /boot/firmware/config.txt /etc/docker/daemon.json /etc/systemd/system/demo-health.timer; do
+    cmp -s "$path" "$scratch$path" || { echo "Restored file differs or missing: $path" >&2; exit 1; }
+done
+test -d "$scratch@@pi.workspace@@" || { echo 'Missing restored workspace' >&2; exit 1; }
+echo 'Repository data, restore, workspace and selected settings verified'

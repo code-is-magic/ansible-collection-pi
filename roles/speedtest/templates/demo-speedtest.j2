@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+exec /usr/bin/timeout --kill-after=15s 300s /usr/bin/docker run \
+  --rm --pull never --name demo-speedtest \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --memory 128m --memory-swap 128m --pids-limit 32 \
+  --user "{{ speedtest_user.uid }}:{{ speedtest_user.group }}" \
+  --mount type=bind,source=/var/lib/demo-speedtest/results,target=/results \
+  {{ speedtest_image }}

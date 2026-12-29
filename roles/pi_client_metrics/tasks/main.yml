@@ -1,0 +1,70 @@
+---
+- name: Restrict client metrics to the intended device
+  ansible.builtin.assert:
+    that:
+      - pi_target | pi_validate_target
+      - inventory_hostname == pi_target.hostname
+      - ansible_facts.hostname == pi_target.hostname
+      - ansible_facts.architecture == pi_target.architecture
+
+- name: Require the existing health service and timer
+  ansible.builtin.command:
+    argv: [systemctl, is-enabled, demo-health.timer]
+  changed_when: false
+  check_mode: false
+
+- name: Check existing collector directory
+  ansible.builtin.stat:
+    path: /var/lib/prometheus/node-exporter
+    follow: false
+  register: client_metrics_directory
+
+- name: Require the existing trusted collector path
+  ansible.builtin.assert:
+    that:
+      - client_metrics_directory.stat.isdir | default(false)
+      - client_metrics_directory.stat.uid == 0
+      - client_metrics_directory.stat.mode == '0755'
+
+- name: Install the local allowlisted counter exporter
+  ansible.builtin.copy:
+    src: demo-client-metrics
+    dest: /usr/local/sbin/demo-client-metrics
+    owner: root
+    group: root
+    mode: '0750'
+
+- name: Verify the installed client's metric format without writing a sample
+  ansible.builtin.command: /usr/local/sbin/demo-client-metrics --check
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Ensure the health service drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/demo-health.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Add the optional probe to the existing health cadence
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/demo-health.service.d/60-client-metrics.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      [Service]
+      # Client telemetry is optional. A failed sample must not block the Pi health checks.
+      ExecStartPre=-/usr/local/sbin/demo-client-metrics
+  register: client_metrics_hook
+
+- name: Load the new hook without restarting the timer or existing services
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: client_metrics_hook.changed
+
+- name: Verify the merged health service definition
+  ansible.builtin.command: systemd-analyze verify demo-health.service
+  changed_when: false
+  when: not ansible_check_mode

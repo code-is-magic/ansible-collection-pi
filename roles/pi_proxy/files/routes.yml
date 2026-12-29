@@ -1,0 +1,28 @@
+http:
+  routers:
+    ui:
+      entryPoints: [private]
+      rule: >-
+        (Host(`@@pi.magic_dns@@`) || Host(`@@pi.hostname@@`) || Host(`@@pi.tailnet_ipv4@@`)) &&
+        (Method(`GET`) || Method(`HEAD`)) &&
+        (Path(`/`) || Path(`/index.html`) || Path(`/api/status`) ||
+        PathRegexp(`^/assets/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$`))
+      middlewares: [ingress]
+      service: files
+    telemetry:
+      entryPoints: [private]
+      rule: >-
+        Host(`@@pi.magic_dns@@`) && (Method(`GET`) || Method(`HEAD`)) &&
+        (Path(`/metrics`) || Path(`/speedtest/latest.json`))
+      middlewares: [ingress]
+      service: files
+  middlewares:
+    ingress:
+      ipAllowList:
+        sourceRange: ["@@pi.bridge_gateway@@/32"]
+  services:
+    files:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: http://files:8080

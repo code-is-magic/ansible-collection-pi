@@ -1,0 +1,41 @@
+- name: Prepare Pi 4 image locally
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    cache: "{{ playbook_dir }}/.build"
+  tasks:
+    - name: Reject redirected cache or unexpected checksum directory
+      ansible.builtin.assert:
+        that:
+          - cache is not link
+          - (cache ~ '/demo-pi.sha256') is not directory
+    - name: Invalidate the flash checksum before downloading either artifact
+      ansible.builtin.file:
+        path: "{{ cache }}/demo-pi.sha256"
+        state: absent
+    - name: Restrict image storage
+      ansible.builtin.file:
+        path: "{{ cache }}"
+        state: directory
+        mode: '0700'
+    - name: Fetch pinned artifacts and verify SHA256
+      ansible.builtin.get_url:
+        url: "{{ item.url }}"
+        dest: "{{ cache }}/{{ item.file }}"
+        checksum: "sha256:{{ item.sha }}"
+        mode: '0600'
+      loop:
+        - file: base.img.xz
+          url: https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-12-24/2026-12-24-raspios-trixie-arm64-lite.img.xz
+          sha: 32c714792587ada27dc9fb56fce9fe6f5232705d2321635ee6866078427e8e34
+        - file: ts.tgz
+          url: https://pkgs.tailscale.com/stable/tailscale_1.104.4_arm64.tgz
+          sha: a1c249ce6bdebef62e1ae3b997595555bce2ae4709bf95a718e9ca7a129dad7e
+    - name: Expand, customize, read back and repack
+      ansible.builtin.command:
+        cmd: "{{ ansible_playbook_python }} seed.py"
+        chdir: "{{ playbook_dir }}"
+      no_log: true
+      diff: false
+      changed_when: true

@@ -1,0 +1,19 @@
+[Unit]
+Description=Record Pi boot and orderly shutdown evidence
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/demo-report boot
+ExecStop=/usr/local/sbin/demo-report stop
+StateDirectory=demo-reliability
+StateDirectoryMode=0700
+UMask=0077
+TimeoutSec=15s
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

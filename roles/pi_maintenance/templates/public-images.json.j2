@@ -1,0 +1,4 @@
+{
+  "python": {{ lookup('file', pi_maintenance_dockerfile_src).splitlines()[0].split('@')[-1] | to_json }},
+  "devcontainer": {{ (lookup('file', pi_workspace_metadata_src) | from_json).image.split('@')[-1] | to_json }}
+}

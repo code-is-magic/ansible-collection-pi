@@ -1,0 +1,65 @@
+---
+- name: Validate target host
+  ansible.builtin.assert:
+    that:
+      - pi_target | pi_validate_target
+      - inventory_hostname == pi_target.hostname
+      - ansible_user == pi_target.user
+      - ansible_facts.hostname == pi_target.hostname
+      - ansible_facts.architecture == pi_target.architecture
+
+- name: Read the runtime account
+  ansible.builtin.user:
+    name: "{{ pi_target.user }}"
+    state: present
+  check_mode: true
+  register: speedtest_user
+
+- name: Create a root-owned build directory
+  ansible.builtin.file:
+    path: /opt/demo-speedtest
+    state: directory
+    owner: root
+    mode: '0755'
+
+- name: Install isolated build context
+  ansible.builtin.copy:
+    src: image/
+    dest: /opt/demo-speedtest/
+    owner: root
+    mode: '0644'
+
+- name: Derive the image tag from the exact build inputs
+  ansible.builtin.set_fact:
+    speedtest_image: "demo-speedtest:{{ ((lookup('file', role_path ~ '/files/image/Dockerfile', rstrip=false) ~ lookup('file', role_path ~ '/files/image/speedtest.py', rstrip=false)) | hash('sha256'))[:16] }}"
+
+- name: Check whether this image exists
+  ansible.builtin.command: docker image ls --quiet {{ speedtest_image }}
+  register: available_image
+  changed_when: false
+
+- name: Build on the Pi from the pinned base image
+  ansible.builtin.command: docker build --network none --tag {{ speedtest_image }} /opt/demo-speedtest
+  when: not available_image.stdout
+
+- name: Create private persistent results mount
+  ansible.builtin.file:
+    path: /var/lib/demo-speedtest/results
+    state: directory
+    owner: "{{ pi_target.user }}"
+    group: "{{ pi_target.user }}"
+    mode: '0700'
+
+- name: Install the disposable container runner
+  ansible.builtin.template:
+    src: demo-speedtest.j2
+    dest: /usr/local/bin/demo-speedtest
+    owner: root
+    mode: '0755'
+    validate: /bin/sh -n %s
+
+- name: Apply the shared speed test schedule
+  ansible.builtin.include_role:
+    name: pi_schedule
+  vars:
+    scheduled_jobs: [speedtest]

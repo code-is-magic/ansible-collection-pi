@@ -1,0 +1,354 @@
+#!/usr/bin/python3 -I
+"""Local jobs and allocated block totals. No project data, log messages or peer identifiers."""
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path("/var/lib/demo-telemetry")
+JOBS = Path("/etc/demo-pi/observed-jobs.json")
+SPEED_GUARD = Path("/run/demo-ops/speedtest.json")
+WINDOW = 1800
+DAY = 86400
+START = "7d4958e842da4a758f6c1cdc7b36dcc5"
+SUCCESS = "39f53479d3a045ac8e11786248231fbf"
+FAILURE = "be02cf6855d2428ba40df7e9d022f03d"
+FOLDERS = {
+    "snapshots": ["/var/backups/demo-pi"],
+    "releases": ["/var/www/demo-ui"],
+    "packages": ["/var/cache/apt", "/var/lib/apt/lists"],
+    "history": ["/var/lib/demo-history", "/var/lib/demo-speedtest/results",
+                "/var/lib/demo-maintenance", "/var/lib/demo-reliability", "/var/lib/demo-trends"],
+}
+ERRORS = (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError)
+
+
+def run(*args, timeout=5):
+    result = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=True,
+                            env={"LC_ALL": "C", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent",
+                                 "TZ": "@@pi.timezone@@"})
+    return result.stdout
+
+
+def timestamp(text):
+    if not text:
+        return None
+    # systemd prints Irish Summer Time as IST and winter time as GMT.
+    stamp, zone = text.rsplit(" ", 1)
+    offset = {"GMT": 0, "UTC": 0, "IST": 3600}[zone]
+    return int(datetime.strptime(stamp, "%a %Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp()) - offset
+
+
+def duration(text):
+    if not re.fullmatch(r"(?:[0-9]+(?:min|s|h)? *)+", text):
+        raise ValueError("unexpected timer duration")
+    return sum(int(num)*{"s":1, "min":60, "h":3600, "":1}[unit]
+               for num, unit in re.findall(r"([0-9]+)(min|s|h)?", text))
+
+
+def deadlines(calendar, since, now):
+    # Delegate DST and calendar grammar to the same implementation as the timers.
+    text = run("systemd-analyze", "calendar", f"--base-time=@{since}", "--iterations=32", calendar)
+    due = [timestamp(line.split(": ", 1)[1].strip()) for line in text.splitlines()
+           if re.match(r"\s*(Next elapse|Iteration #\d+): ", line)]
+    if not due or due[-1] <= now:
+        raise ValueError("missing or excessive calendar slots")
+    return [ts for ts in due if ts <= now]
+
+
+def manager(names):
+    units = [f"demo-{name}.{ext}" for name in names for ext in ("timer","service")]
+    props = ("Id,TimersCalendar,AccuracyUSec,RandomizedDelayUSec,Persistent,LastTriggerUSec,"
+             "NextElapseUSecRealtime,ActiveState,ActiveEnterTimestamp,Result,ExecMainStartTimestamp,"
+             "InactiveEnterTimestamp,LoadState")
+    raw = run("systemctl", "show", "--no-pager", "--property="+props, *units)
+    rows = {}
+    for block in raw.strip().split("\n\n"):
+        fields = dict(line.split("=",1) for line in block.splitlines() if "=" in line)
+        rows[fields["Id"]] = fields
+    return rows
+
+
+@dataclass(frozen=True)
+class Run:
+    start: int
+    finish: int | None
+    failed: bool = False
+
+
+def executions(names, since):
+    # Request only PID 1 metadata for named services, never MESSAGE or service output.
+    output = run("journalctl", "--quiet", "--no-pager", "-b", "-n", "512",
+                 f"--since=@{since}", "-o", "json", "--output-fields=UNIT,MESSAGE_ID", "_PID=1",
+                 *(f"MESSAGE_ID={kind}" for kind in (START,SUCCESS,FAILURE)),
+                 *(f"UNIT=demo-{name}.service" for name in names))
+    result = {name: [] for name in names}
+    for line in output.splitlines():
+        entry = json.loads(line)
+        name = entry["UNIT"].removeprefix("demo-").removesuffix(".service")
+        seq = result[name]
+        ts = int(entry["__REALTIME_TIMESTAMP"]) // 1000000
+        if entry["MESSAGE_ID"] == START:
+            seq.append(Run(ts, None))
+        elif seq and seq[-1].finish is None:
+            seq[-1] = Run(seq[-1].start, ts, entry["MESSAGE_ID"] == FAILURE)
+    return result
+
+
+def reconcile(runs, service, now):
+    start = timestamp(service.get("ExecMainStartTimestamp"))
+    if not start or start > now:
+        return runs
+    finish = timestamp(service.get("InactiveEnterTimestamp"))
+    if service["ActiveState"] in ("active","activating","deactivating") or not finish or finish < start:
+        finish = None
+    # The service manager retains the latest result even if the journal rotated.
+    if not runs or runs[-1].start < start - 2:
+        runs.append(Run(start, finish, service["Result"] != "success"))
+    elif runs[-1].finish is None and finish:
+        runs[-1] = Run(runs[-1].start, finish, service["Result"] != "success")
+    return runs
+
+
+def classify(due, stop, runs, now, grace, active_since, persistent, trigger):
+    current = next((r for r in runs if due <= r.start < stop), None)
+    if current:
+        if not trigger or trigger < due:
+            # A manual start alone is not evidence of a timer trigger.
+            return "unknown", current.start, current.finish
+        if current.finish is None:
+            state = "running" if current is runs[-1] and stop > now else "unknown"
+        elif current.failed:
+            state = "failed"
+        elif persistent and due < active_since <= current.start:
+            state = "catch_up"
+        elif current.start > due + grace:
+            state = "late"
+        else:
+            state = "ok"
+        return state, current.start, current.finish
+    if now <= due + grace:
+        return "pending", None, None
+    # A current trigger is not proof of completion, nor is a missing log proof of a missed run.
+    if not active_since or active_since > due or (trigger and due <= trigger < stop):
+        return "unknown", None, None
+    if any(r.start < due and (r.finish is None or r.finish > due) for r in runs):
+        return "unknown", None, None
+    before = any(r.finish and r.finish <= due for r in runs)
+    after = any(r.start >= stop for r in runs)
+    if (before and after) or (trigger and trigger < due and stop > now):
+        return "missed", None, None
+    return "unknown", None, None
+
+
+def job(name, timer, service, runs, prior, now, since):
+    row = dict(name=name, state="disabled", due=None, trigger=None, start=None,
+               finish=None, next=None, jitter_s=None, catch_up=None)
+    if timer.get("ActiveState") == "failed":
+        row["state"] = "failed"
+        return row, []
+    if timer.get("LoadState") != "loaded" or timer.get("ActiveState") != "active":
+        return row, []
+    active = timestamp(timer.get("ActiveEnterTimestamp")) or 0
+    trigger = timestamp(timer.get("LastTriggerUSec"))
+    jitter = duration(timer["RandomizedDelayUSec"])
+    grace = jitter + duration(timer["AccuracyUSec"]) + 5
+    persistent = timer.get("Persistent") == "yes"
+    row.update(trigger=trigger, next=timestamp(timer.get("NextElapseUSecRealtime")),
+               jitter_s=jitter, catch_up=persistent)
+    calendar = re.search(r"OnCalendar=(.*?) ;", timer["TimersCalendar"])
+    if not calendar:
+        raise ValueError("missing timer calendar")
+    slots = deadlines(calendar[1], since, now)
+    # ExecCondition skips can look like a successful systemd start job. Use the
+    # timestamped guard decision, never a success inferred from that journal entry.
+    if name == "speedtest" and trigger:
+        guard = previous(SPEED_GUARD)
+        if guard.get("deferred") is True and abs(guard["ts"] - trigger) <= 60:
+            due = slots[-1] if slots else trigger
+            row.update(state="deferred", due=due, last_success=prior.get("last_success"))
+            return row, [dict(name=name, state="deferred", due=due, finish=None)]
+    runs = reconcile(runs, service, now)
+    row["last_success"] = max([r.finish for r in runs if r.finish and not r.failed and r.finish <= now]
+                              + [prior.get("last_success") or 0]) or None
+    if prior.get("next") and prior["next"] <= since and persistent and trigger and prior["next"] < active <= trigger:
+        slots.insert(0, prior["next"])
+    elif prior.get("due") and prior["due"] <= since and prior["state"] in ("running","pending","unknown","missed"):
+        slots.insert(0, prior["due"])
+    if not slots:
+        if row["next"] and row["next"] + grace < now:
+            row["state"] = "unknown"
+            return row, []
+        if trigger and runs and abs(trigger-runs[-1].start) <= grace:
+            last = runs[-1]
+            state = "running" if last.finish is None else "failed" if last.failed else "ok"
+            if prior.get("trigger") == trigger and prior.get("state") in ("late","catch_up"):
+                state = prior["state"]
+            row.update(state=state, start=last.start, finish=last.finish, due=prior.get("due"))
+        else:
+            row["state"] = "unknown" if trigger else "pending"
+        return row, []
+    events = []
+    for index, due in enumerate(slots):
+        stop = slots[index+1] if index+1 < len(slots) else now+1
+        state, start, finish = classify(due, stop, runs, now, grace, active, persistent, trigger)
+        row.update(state=state, due=due, start=start, finish=finish)
+        if state in ("failed","late","missed","catch_up","unknown"):
+            events.append(dict(name=name,state=state,due=due,finish=finish))
+    return row, events
+
+
+def observe(names, old, now):
+    last = old.get("ts", now)
+    gap = not 0 <= now-last <= WINDOW-120
+    since = max(now-WINDOW, min(now-120, last-120))
+    units = manager(names)
+    recent = executions(names, since-120)
+    previous = {r["name"]:r for r in old.get("jobs", [])}
+    events = {(r["name"],r["due"]):r for r in old.get("events", []) if now-30*DAY <= r["due"] <= now}
+    jobs = []
+    for name in names:
+        try:
+            row, changes = job(name, units[f"demo-{name}.timer"], units[f"demo-{name}.service"],
+                               recent[name], previous.get(name, {}), now, since)
+        except ERRORS as exc:
+            print(f"Cannot inspect {name} ({type(exc).__name__})", file=sys.stderr)
+            row, changes = dict(name=name,state="unknown"), []
+        jobs.append(row)
+        if row["state"] in ("disabled", "failed") and not row.get("due") and previous.get(name,{}).get("state") != row["state"]:
+            events[name, now] = dict(name=name,state=row["state"],due=now,finish=None)
+        if gap:
+            events[name,since] = dict(name=name,state="unknown",due=since,finish=None)
+        for item in changes:
+            events[name,item["due"]] = item
+        if row.get("state") == "ok":
+            events.pop((name,row.get("due")),None)
+    return dict(ts=now, jobs=jobs, events=sorted(events.values(),key=lambda item:item["due"],reverse=True)[:120])
+
+
+def mount_points():
+    result = set()
+    with open("/proc/self/mountinfo") as mounts:
+        for line in mounts:
+            name = line.split()[4]
+            result.add(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), name))
+    return result
+
+
+def allocated(groups, mounts, limit=50000):
+    """Account allocated blocks once, ignoring symlinks and nested or bind mounts."""
+    root_dev = os.stat("/").st_dev
+    seen = set()
+    sizes = {}
+    def charge(meta):
+        nonlocal limit
+        limit -= 1
+        if limit < 0:
+            raise ValueError("metadata cap")
+        if meta.st_dev != root_dev or meta.st_ino in seen:
+            return 0
+        seen.add(meta.st_ino)
+        return meta.st_blocks*512
+
+    def propagate(exc):
+        raise exc
+
+    for group, folders in groups.items():
+        total = 0
+        try:
+            for root in folders:
+                base = Path(root)
+                if base.resolve(strict=True) != base or root in mounts or base.stat().st_dev != root_dev:
+                    raise ValueError("unexpected storage root")
+                if not base.is_dir():
+                    raise ValueError("missing directory")
+                for path, dirs, files, fd in os.fwalk(root, follow_symlinks=False, onerror=propagate):
+                    total += charge(os.fstat(fd))
+                    for entry in dirs.copy():
+                        meta = os.stat(entry, dir_fd=fd, follow_symlinks=False)
+                        if (not stat.S_ISDIR(meta.st_mode) or meta.st_dev != root_dev
+                                or os.path.join(path,entry) in mounts):
+                            dirs.remove(entry)
+                    for entry in files:
+                        if os.path.join(path,entry) not in mounts:
+                            meta = os.stat(entry, dir_fd=fd, follow_symlinks=False)
+                            if stat.S_ISREG(meta.st_mode):
+                                total += charge(meta)
+        except ERRORS as exc:
+            print(f"{group} allocation unavailable ({type(exc).__name__})", file=sys.stderr)
+            total = None
+        sizes[group+"_bytes"] = total
+    return sizes
+
+
+def image_bytes():
+    # Docker's single aggregate de-duplicates image layers. Never sum individual image sizes.
+    rows = run("docker", "system", "df", "--format", "{{.Type}} {{.Size}}", timeout=30)
+    values = [line for line in rows.splitlines() if line.startswith("Images ")]
+    if len(values) != 1:
+        raise ValueError("missing image inventory")
+    match = re.fullmatch(r"Images (\d+(?:\.\d+)?)\s*([kKMGT]?)B", values[0])
+    if not match:
+        raise ValueError("invalid image size")
+    return int(float(match[1]) * 1000**(" KMGT".index(match[2].upper() or " ")))
+
+
+def storage(now):
+    fs = os.statvfs("/")
+    used = (fs.f_blocks-fs.f_bfree)*fs.f_frsize
+    sizes = allocated(FOLDERS, mount_points())
+    accounted = sum(value for value in sizes.values() if value is not None)
+    # Docker's logical total is informational, not additive with actual filesystem allocation.
+    try:
+        images = image_bytes()
+    except ERRORS as exc:
+        print(f"Docker image inventory unavailable ({type(exc).__name__})", file=sys.stderr)
+        images = None
+    return dict(ts=now, root_used_bytes=used, **sizes, images_bytes=images,
+                other_bytes=used-accounted if used >= accounted else None)
+
+
+def persist(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=ROOT, delete=False) as stream:
+        json.dump(data, stream, allow_nan=False, separators=(",",":"))
+        stream.write("\n")
+    os.replace(stream.name, path)
+
+
+def previous(path):
+    if not path.exists():
+        return {}
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+        raise ValueError("unexpected state file")
+    return json.loads(path.read_text())
+
+
+def main():
+    if len(sys.argv) != 1:
+        raise SystemExit("demo-telemetry takes no arguments")
+    os.umask(0o077)
+    names = json.loads(JOBS.read_text())
+    if (not isinstance(names,list) or not 1 <= len(names) <= 24 or
+            any(not re.fullmatch("[a-z][a-z0-9-]{0,40}", n) for n in names)):
+        raise SystemExit("Invalid managed job names")
+    now = int(time.time())
+    path = ROOT / "timers.json"
+    data = observe(names, previous(path), now)
+    persist(path, data)
+    path = ROOT / "storage.json"
+    if time.localtime(previous(path).get("ts", 0))[:3] != time.localtime(now)[:3]:
+        persist(path, storage(now))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except ERRORS as exc:
+        raise SystemExit(f"Telemetry failed ({type(exc).__name__}). Check job configuration and local state.") from None

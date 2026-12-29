@@ -1,0 +1,207 @@
+#!/usr/bin/python3 -I
+"""One-host NSS fallback with independent Pi-local rollback and address auditing."""
+import argparse
+from contextlib import closing
+import fcntl
+import json
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import subprocess
+import tempfile
+import time
+
+NAME = '@@pi.control_hostname@@'
+IP = '@@pi.control_ipv4@@'
+BLOCK = f'# BEGIN ANSIBLE @@pi.hostname@@ A4a\n{IP} {NAME}\n# END ANSIBLE @@pi.hostname@@ A4a\n'.encode()
+FILES = (Path('/etc/cloud/templates/hosts.debian.tmpl'), Path('/etc/hosts'))
+BASE = Path('/var/lib/demo-control-pin')
+PENDING = BASE / 'pending'
+TIMER = 'demo-control-pin-failback'
+PROGRAM = '/usr/local/sbin/demo-control-pin'
+DATABASE = '/var/lib/demo-history/history.sqlite3'
+
+
+class Mismatch(Exception):
+    """Observed configuration or endpoint disagrees with the approved address."""
+
+
+def require(condition, reason):
+    if not condition:
+        raise Mismatch(reason)
+
+
+def run(*args):
+    result = subprocess.run(args, capture_output=True, timeout=12, check=True,
+                            env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'})
+    return result.stdout
+
+
+def curl(url, *options):
+    return json.loads(run('curl', '-q', '--noproxy', '*', '--proto', '=https',
+                          '--max-time', '8', '--max-filesize', '16384', '-fsS', *options, url))
+
+
+def validate_answer(answer):
+    require(isinstance(answer, dict) and answer.get('Status') == 0, 'Public DNS error')
+    rows = [r for r in answer.get('Answer', []) if r.get('type') == 1]
+    require(rows and all(r.get('name', '').lower().rstrip('.') == NAME and r.get('data') == IP
+                         for r in rows), 'Public A record mismatch')
+
+
+def health(pinned):
+    options = ('--resolve', f'{NAME}:@@pi.control_port@@:{IP}') if pinned else ()
+    require(curl(f'https://{NAME}:@@pi.control_port@@/health', *options).get('status') == 'pass',
+            'Headscale HTTPS health check failed')
+
+
+def public_check():
+    for base in ('https://dns.google/resolve', 'https://cloudflare-dns.com/dns-query'):
+        validate_answer(curl(f'{base}?name={NAME}&type=A', '-H', 'accept: application/dns-json'))
+    health(True)
+
+
+def normal_check():
+    for name, expected in ((NAME, IP), ('@@pi.magic_dns@@', '@@pi.tailnet_ipv4@@'), ('example.com', None)):
+        answers = {line.split()[0].decode() for line in run('timeout', '6', 'getent', 'ahostsv4', name).splitlines()}
+        require(answers and (expected is None or answers == {expected}), 'NSS verification failed')
+    health(False)
+
+
+def check_content(data):
+    lines = data.replace(BLOCK, b'').splitlines()
+    require(data.count(BLOCK) <= 1, 'Duplicate managed entry')
+    for line in lines:
+        names = line.partition(b'#')[0].split()[1:]
+        require(b'@@pi.hostname@@ A4a' not in line and
+                all(x.lower().rstrip(b'.') != NAME.encode() for x in names),
+                'Existing or conflicting host entry')
+    require(data.endswith(b'\n'), 'Expected trailing newline')
+    return BLOCK in data
+
+
+def contents(path):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == info.st_gid == 0
+            and stat.S_IMODE(info.st_mode) == 0o644, 'Unexpected host file metadata')
+    return path.read_bytes()
+
+
+def atomic(path, data, mode=0o600):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        output.write(data)
+        output.flush()
+        os.fchmod(output.fileno(), mode)
+        os.fsync(output.fileno())
+    os.replace(output.name, path)
+    fd = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def status(value):
+    atomic(BASE / 'status.json', json.dumps(dict(ts=int(time.time()), status=value)).encode())
+
+
+def audit():
+    try:
+        require(all(check_content(contents(path)) for path in FILES), 'Pin missing')
+        public_check()
+        normal_check()
+    except Mismatch:
+        status('mismatch')
+        raise
+    except Exception:
+        status('unavailable')
+        raise
+    status('ok')
+
+
+def rollback():
+    for path in FILES:
+        data = contents(path)
+        if BLOCK in data:
+            atomic(path, data.replace(BLOCK, b''), 0o644)
+    PENDING.unlink(missing_ok=True)
+    status('removed')
+
+
+def begin():
+    require(not PENDING.exists(), 'Pending rollback exists')
+    originals = {path: contents(path) for path in FILES}
+    states = {check_content(data) for data in originals.values()}
+    require(len(states) == 1, 'Partial managed state')
+    if True in states:
+        audit()
+        print('unchanged')
+        return
+    public_check()
+    run('systemctl', 'is-active', '--quiet', 'demo-history.timer')
+    backup = BASE / f'original-{time.time_ns()}'
+    backup.mkdir(mode=0o700)
+    for path, data in originals.items():
+        atomic(backup / path.name, data)
+    run('systemd-run', '--quiet', '--collect', f'--unit={TIMER}', '--on-active=300s',
+        '--timer-property=AccuracySec=1s', PROGRAM, 'timeout')
+    run('systemctl', 'is-active', '--quiet', TIMER + '.timer')
+    atomic(PENDING, str(int(time.time())).encode())
+    try:
+        for path, data in originals.items():
+            require(contents(path) == data, 'Concurrent host-file edit')
+            atomic(path, data + BLOCK, 0o644)
+        normal_check()
+    except Exception:
+        rollback()
+        raise
+    print('pending')
+
+
+def samples_ready(db, since, now):
+    rows = db.execute('SELECT data FROM readings WHERE ts > ? ORDER BY ts DESC LIMIT 2', (since,)).fetchall()
+    if len(rows) != 2:
+        return False
+    a, b = [json.loads(row[0]) for row in rows]
+    return (0 <= now - a['ts'] < 90 and 30 <= a['ts'] - b['ts'] <= 90 and
+            all(x.get('headscale_hosts_override') is True and x.get('headscale_dns_status') == 'ok'
+                and x.get('dns_status') == 'ok' and x.get('tailscale') is True
+                and x.get('headscale_resolver_status') in ('ok', 'error', 'timeout') for x in (a, b)))
+
+
+def verify_samples():
+    with closing(sqlite3.connect(f'file:{DATABASE}?mode=ro', uri=True)) as db:
+        require(samples_ready(db, int(PENDING.read_text()), int(time.time())),
+                'Awaiting two consecutive healthy R17 samples')
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('action', choices=('begin', 'ready', 'confirm', 'timeout', 'rollback', 'remove', 'audit'))
+    action = parser.parse_args().action
+    os.umask(0o077)
+    with (BASE / 'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if action == 'begin':
+            begin()
+        elif action == 'ready':
+            verify_samples()
+        elif action == 'confirm':
+            verify_samples()
+            audit()
+            run('systemctl', 'is-active', '--quiet', TIMER + '.timer')
+            run('systemctl', 'stop', TIMER + '.timer')
+            PENDING.unlink()
+        elif action == 'audit':
+            audit()
+        elif action == 'remove' or PENDING.exists():
+            rollback()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as exc:
+        raise SystemExit(str(exc) if isinstance(exc, Mismatch) else
+                         f'Control pin operation failed ({type(exc).__name__})') from None

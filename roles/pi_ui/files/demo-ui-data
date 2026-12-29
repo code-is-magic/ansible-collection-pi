@@ -1,0 +1,782 @@
+#!/usr/bin/python3 -I
+"""Read a bounded dashboard snapshot. Only fixed, local inputs are consulted."""
+from contextlib import closing
+import json
+import math
+import os
+from pathlib import Path
+import re
+import runpy
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+
+LIB = Path("/var/lib")
+TOOLS = Path("/usr/local/sbin")
+OPS_RUNTIME = Path("/run/demo-ops")
+RESILIENCE = Path("/run/demo-resilience/status.json")
+DAY = 86400
+JOBS = {"health", "history", "speedtest", "snapshot", "reliability", "maintenance",
+        "containers", "docker-cache", "apt-cache", "control-pin"}
+CHECKS = {"ssh.service", "docker.service", "tailscaled.service", "prometheus-node-exporter.service",
+          "apt-daily-upgrade.timer", "demo-snapshot.timer", "systemd", "space", "snapshot",
+          "watchdog", "temperature", "power", "headscale"}
+LABELS = {
+    "P4": "System health", "P5": "Local snapshot", "R1": "DNS resolution", "R2": "Reboot required",
+    "R3": "Previous shutdown", "R4": "System services", "R5": "Boot duration", "R6": "Configuration drift",
+    "R7": "SD write budget", "R8": "Disk forecast", "R9": "Journal limits", "R10": "Docker build cache",
+    "R11": "Package cleanup", "R12": "Restore verification", "R13": "Large files", "R14": "Inode usage",
+    "R15/R16": "Packet loss and outages", "R19": "Speed baseline", "R23": "Configuration audit",
+    "R24": "Container resources", "R25": "Container images", "R26": "VS Code storage",
+    "R27": "Development dependencies", "R28": "Daily report",
+}
+STATUSES = {"learning", "pending", "unavailable", "ok", "unknown", "stale", "review", "failed", "skipped"}
+TARGETS = ("gateway", "internet")
+CLASSES = ("reachable", "local_suspected", "upstream_suspected", "resolver_suspected", "ambiguous")
+CATCH = (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError,
+         OverflowError, RecursionError, StopIteration, subprocess.SubprocessError)
+
+
+def small(path, limit=65536):
+    if path.parent.is_symlink():
+        raise ValueError("unsafe parent")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("not a regular file")
+        data = stream.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("oversize input")
+        return data.decode()
+
+
+def number(value):
+    if type(value) in (float, int) and math.isfinite(value) and 0 <= value <= 2**63:
+        return value
+    return None
+
+
+def system_info():
+    memory = next(line for line in Path("/proc/meminfo").read_text().splitlines()
+                  if line.startswith("MemTotal:"))
+    disk = os.statvfs("/")
+    return dict(uptime_s=int(float(Path("/proc/uptime").read_text().split()[0])),
+                memory_total_kib=int(memory.split()[1]), disk_total_bytes=disk.f_blocks*disk.f_frsize)
+
+
+def health():
+    data = small(LIB / "prometheus/node-exporter/parents.prom")
+    values = dict(ts=None, ok=None, checks={})
+    for line in data.splitlines():
+        if line.startswith("demo_pi_health_timestamp_seconds "):
+            values["ts"] = number(int(line.split()[1]))
+        if line in ("demo_pi_healthy 1", "demo_pi_healthy 0"):
+            values["ok"] = line.endswith("1")
+        match = re.fullmatch(r'demo_pi_check_ok\{check="([^"]+)"\} ([01])', line)
+        if match and match[1] in CHECKS:
+            values["checks"][match[1]] = match[2] == "1"
+    if values["ts"] is None or values["ok"] is None:
+        raise ValueError("invalid health record")
+    return values
+
+
+def maintenance():
+    rows = []
+    for issue in ("R10", "R11", "R12", "R23", "R24", "R25", "R26", "R27"):
+        path = LIB / "demo-maintenance" / (issue + ".json")
+        if not path.exists():
+            rows.append(dict(id=issue, status="unknown", ts=None))
+            continue
+        data = json.loads(small(path))
+        state = data["status"]
+        rows.append(dict(id=issue, status=state if state in STATUSES else "unknown", ts=number(data["ts"])))
+    return rows
+
+
+# Only these issue-specific nonnegative numeric measurements may cross into the UI.
+PROGRESS = {"observed", "required", "earliest_ts"}
+EVIDENCE = {
+    "R1": {"local_override", "resolver_ok"},
+    "R7": PROGRESS | {"sd_written_bytes", "sd_observed_seconds", "budget_gib"},
+    "R8": PROGRESS | {"days_to_floor"},
+    "R10": {"earliest_ts", "reclaimable_before_bytes"},
+    "R11": {"earliest_ts", "archives"},
+    "R13": PROGRESS | {"growing_files"},
+    "R15/R16": {"samples", "gateway_lost", "gateway_sent", "internet_lost", "internet_sent",
+                "local_suspected", "upstream_suspected", "resolver_suspected", "ambiguous",
+                "last_issue_ts"},
+    "R19": PROGRESS | {"baseline_days", "pair_days"},
+}
+
+
+def report():
+    result = subprocess.run([TOOLS / "demo-report", "json"], capture_output=True,
+                            timeout=3, text=True)
+    if result.returncode not in (0, 1) or len(result.stdout) > 65536:
+        raise ValueError("report unavailable")
+    raw = json.loads(result.stdout)
+    if not isinstance(raw, dict):
+        raise ValueError("invalid report")
+    rows = []
+    for key, label in LABELS.items():
+        row = raw.get(key)
+        if not isinstance(row, dict) or not isinstance(row.get("status"), str) or row["status"] not in STATUSES:
+            rows.append(dict(id=key, status="unavailable", message=label, evidence={}))
+            continue
+        source = row.get("evidence")
+        metrics = {}
+        if isinstance(source, dict):
+            for field in EVIDENCE.get(key, set()) | {"ts"}:
+                value = number(source.get(field))
+                if value is not None:
+                    metrics[field] = value
+        if key == "R1" and metrics.get("local_override"):
+            pin = LIB / "demo-control-pin/status.json"
+            if pin.exists():
+                try:
+                    audit = json.loads(small(pin))
+                    state = audit.get("status")
+                    if state not in ("ok", "unavailable", "removed", "mismatch"):
+                        raise ValueError("unexpected local check status")
+                    metrics.update(pin_status=state, pin_ts=number(audit.get("ts")))
+                except CATCH as exc:
+                    print(f"Local override audit unavailable ({type(exc).__name__})", file=sys.stderr)
+                    metrics["pin_status"] = "unavailable"
+        rows.append(dict(id=key, status=row["status"], message=label, evidence=metrics))
+    return rows
+
+
+def timers():
+    def seconds(value):
+        return value // 1000000 if type(value) is int and 0 < value < 2**63 else None
+    out = subprocess.run(["/usr/bin/systemctl", "list-timers", "--no-pager", "--output=json",
+                          "demo-*.timer"], capture_output=True, check=True, timeout=2)
+    known = {r["unit"]: r for r in json.loads(out.stdout)}
+    rows = []
+    for name in sorted(JOBS):
+        row = known.get(f"demo-{name}.timer")
+        rows.append(dict(name=name, active=row is not None, last=seconds((row or {}).get("last")),
+                         next=seconds((row or {}).get("next"))))
+    return rows
+
+
+def events(db):
+    allowed = {"gateway", "internet", "dns", "tailscale", "reboot", "monitor gap",
+               "ethernet", "default route"}
+    states = {"open", "recovered", "unknown recovery", "unobserved", "link up", "link down"}
+    rows = []
+    for kind, start, end, result in db.execute(
+            "SELECT kind,start,end,result FROM events ORDER BY id DESC LIMIT 40"):
+        if kind in allowed:
+            rows.append(dict(kind=kind, start=number(start), end=number(end),
+                             result=result if result in states else "changed"))
+    return rows
+
+
+def sample(r, rates):
+    values = {key: number(getattr(r, key)) for key in (
+        "ts", "temperature_c", "available_kib", "swap_used_kib", "free_bytes", "throttle_flags",
+        "storage_errors", "gateway_ms", "internet_ms", "dns_ms", "headscale_dns_ms")}
+    for key in ("cpu_busy_pct", "wlan_rx_kbps", "wlan_tx_kbps", "eth_rx_kbps", "eth_tx_kbps"):
+        values[key] = number(rates.get(key))
+    values["interface"] = r.interface if r.interface in ("wlan0", "eth0", "none") else "other"
+    for key in ("dns_status", "headscale_dns_status"):
+        value = getattr(r, key)
+        values[key] = value if value in ("ok", "timeout", "error") else None
+    pin = getattr(r, "headscale_hosts_override", None)
+    values["headscale_hosts_override"] = pin if type(pin) is bool else None
+    state = getattr(r, "headscale_resolver_status", None)
+    values["headscale_resolver_status"] = state if state in ("ok", "timeout", "error") else None
+    values["headscale_resolver_ms"] = number(getattr(r, "headscale_resolver_ms", None))
+    values["tailscale"] = r.tailscale if type(r.tailscale) is bool else None
+    return values
+
+
+def readings(db, now, api):
+    rows = db.execute("SELECT data FROM readings WHERE ts>? AND ts<=? ORDER BY ts DESC LIMIT 1500",
+                      (now-DAY, now)).fetchall()
+    summary = readings_empty()
+    summary["samples"] = len(rows)
+    sent = dict.fromkeys(TARGETS, 0)
+    replies = {target: [] for target in TARGETS}
+    series = []
+    old = None
+    for idx, (raw,) in enumerate(reversed(rows)):
+        r = api["Reading"](**json.loads(raw))
+        state = api["classification"](r)
+        summary["classifications"][state] += 1
+        if state != "reachable" or None in r.gateway_probes or None in r.internet_probes:
+            summary["last_issue_ts"] = r.ts
+        if r.headscale_dns_status in ("timeout", "error"):
+            summary["lookup_failures"] += 1
+            summary["last_lookup_failure_ts"] = r.ts
+        if getattr(r, "headscale_resolver_status", None) in ("timeout", "error"):
+            summary["dns_only_failures"] += 1
+            summary["last_dns_only_failure_ts"] = r.ts
+        rates = api["rates"](old, r)
+        if rates.get("sd_interval_bytes") is not None:
+            summary["sd_written_bytes"] += rates["sd_interval_bytes"]
+            summary["sd_observed_seconds"] += r.ts - old.ts
+        for target in TARGETS:
+            probes = getattr(r, target+"_probes")[:2]
+            sent[target] += len(probes)
+            replies[target].extend(v for v in probes if number(v) is not None)
+        if len(rows) <= 240 or idx % 6 == 0 or idx == len(rows)-1:
+            series.append(sample(r, rates))
+        old = r
+    for target, total in sent.items():
+        lost = total - len(replies[target])
+        summary["latency"][target] = api["percentiles"](replies[target])
+        summary["loss"][target] = dict(sent=total, lost=lost, pct=round(100*lost/total, 2) if total else None)
+    return series, summary
+
+
+def speed(now, api):
+    directory = LIB / "demo-speedtest/results"
+    if directory.is_symlink() or directory.parent.is_symlink():
+        raise ValueError("unsafe speed directory")
+    names = []
+    with os.scandir(directory) as files:
+        for idx, entry in enumerate(files):
+            if idx >= 10000:
+                raise ValueError("too many files")
+            if re.fullmatch(r"\d{4}-\d\d-\d\dT\d{6}\.\d{6}Z\.json", entry.name):
+                names.append(entry.name)
+    names.sort()
+    baseline = api["speed_summary"](directory, now)
+    # Select by UTC filename, then validate the timestamp and provider against the
+    # file itself. Extra same-day tests must not displace earlier dates.
+    cutoff = time.strftime("%Y-%m-%d", time.gmtime(now-29*DAY))
+    dates = {} if baseline["status"] == "invalid" else {
+        name[:10]: name for name in names if name[:10] >= cutoff}
+    if len(dates) > 30:
+        raise ValueError("invalid speed test dates")
+    rows = {}
+    for name in set(names[-40:]).union(dates.values()):
+        result = api["Speed"].load(directory/name)
+        rows[name] = dict(ts=result.ts, download_mbps=result.download_mbps,
+                          upload_mbps=result.upload_mbps, latency_ms=result.latency_ms)
+    return ([rows[name] for name in names[-40:] if now-34*DAY <= rows[name]["ts"] <= now],
+            dict(status=baseline["status"], baseline_days=baseline.get("baseline_days", 0)),
+            [rows[name] for name in dates.values() if rows[name]["ts"] <= now])
+
+
+def broadband_windows(now):
+    """Count only completed hourly observations, without scanning minute history."""
+    path = LIB / "demo-trends/hours.db"
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("unexpected trend cache path")
+    if not path.exists():
+        return None
+    end = now // 3600 * 3600
+    windows = {str(days): dict(start=end-days*DAY, end=end, samples=0, gateway_sent=0,
+                               gateway_lost=0, internet_sent=0, internet_lost=0)
+               for days in (7, 30)}
+    with closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=0.25)) as db:
+        db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 8192)
+        rows = db.execute("SELECT ts,data FROM hours WHERE ts>=? AND ts<? ORDER BY ts LIMIT 720",
+                          (end-30*DAY, end))
+        for ts, raw in rows:
+            row = json.loads(raw)
+            samples = row["samples"]
+            if type(ts) is not int or ts % 3600 or type(samples) is not int or not 0 <= samples <= 3600:
+                raise ValueError("invalid observation hour")
+            # Legacy summaries may predate packet counts. Preserve their readings
+            # without assuming that any packets were sent or received.
+            if "sent" not in row and "lost" not in row:
+                row.update(sent=[0, 0], lost=[0, 0])
+            if any(not isinstance(row[k], list) or len(row[k]) != 2 for k in ("sent", "lost")):
+                raise ValueError("invalid observation targets")
+            counts = dict(samples=samples)
+            for idx, target in enumerate(TARGETS):
+                sent, lost = row["sent"][idx], row["lost"][idx]
+                if type(sent) is not int or type(lost) is not int or not 0 <= lost <= sent <= 2*samples:
+                    raise ValueError("invalid observation counts")
+                counts[target+"_sent"] = sent
+                counts[target+"_lost"] = lost
+            for window in windows.values():
+                if ts >= window["start"]:
+                    for key, value in counts.items():
+                        window[key] += value
+    return windows
+
+
+def history_api():
+    # Use the installed read-only calculation functions without running the collector.
+    script = TOOLS / "demo-history"
+    info = script.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise ValueError("unsafe history program")
+    return runpy.run_path(str(script))
+
+
+SERVICES = ("ssh.service", "tailscaled.service", "docker.service", "prometheus-node-exporter.service",
+            "demo-proxy.service", "demo-edge.socket", "demo-ui-backend.socket",
+            "demo-exporter-backend.socket", "demo-ui-data.socket", "apt-daily-upgrade.timer")
+CLIENT_FIELDS = ("inbound_bytes_total", "outbound_bytes_total", "inbound_packets_total",
+                 "outbound_packets_total", "health_messages")
+
+
+def client_metrics():
+    values = {"ts": None, **dict.fromkeys(CLIENT_FIELDS)}
+    for line in small(LIB / "prometheus/node-exporter/tailscaled.prom").splitlines():
+        name, _, raw = line.partition(" ")
+        field = "ts" if name == "demo_pi_client_metrics_timestamp_seconds" else name.removeprefix("tailscaled_")
+        if field in values and re.fullmatch("[0-9]{1,22}", raw):
+            values[field] = int(raw)
+    if not values["ts"]:
+        raise ValueError("missing client metrics timestamp")
+    return values
+
+
+def release():
+    target = os.readlink("/var/www/demo-ui/current")
+    if not re.fullmatch("[0-9a-f]{64}", target):
+        raise ValueError("invalid release identifier")
+    return target
+
+
+def versions():
+    items = {"python": ".".join(map(str, sys.version_info[:3]))}
+    kernel = os.uname().release
+    items["kernel"] = kernel if re.fullmatch(r"[0-9][a-zA-Z0-9.+_-]{1,64}", kernel) else None
+    os_version = re.search(r'^VERSION_ID="?([0-9.]+)"?$', small(Path("/usr/lib/os-release")), re.M)
+    items["os"] = "Debian " + os_version[1] if os_version else None
+    for name in ("uv", "pnpm", "node"):
+        binary = Path("/usr/local/bin") / name
+        target = os.readlink(binary) if binary.is_symlink() else ""
+        match = re.fullmatch(rf"/opt/{name}-(\d+\.\d+\.\d+)/(?:bin/)?{name}", target)
+        items[name] = match[1] if match and binary.is_file() else None
+    for name, argv in (("docker", ["/usr/bin/dpkg-query", "-W", "-f=${Version}", "docker.io"]),
+                       ("tailscale", ["/usr/bin/tailscale", "version"])):
+        proc = subprocess.run(argv, capture_output=True, timeout=1, text=True)
+        match = re.match(r"(\d+\.\d+\.\d+)\b", proc.stdout)
+        items[name] = match[1] if proc.returncode == 0 and match else None
+    return items
+
+
+def manager():
+    props = "Id,ActiveState,TimersCalendar,RandomizedDelayUSec,Persistent,Result,InactiveEnterTimestamp"
+    proc = subprocess.run(["/usr/bin/systemctl", "show", "--no-pager", "--property="+props,
+                           "--timestamp=unix", *SERVICES, *(f"demo-{job}.timer" for job in sorted(JOBS)),
+                           *(f"demo-{job}.service" for job in sorted(JOBS))],
+                          timeout=2, capture_output=True, text=True, check=True)
+    units = {}
+    for block in proc.stdout.split("\n\n"):
+        fields = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        units[fields.get("Id")] = fields
+    return units
+
+
+def service_state(units):
+    rows = []
+    for name in SERVICES:
+        state = units.get(name, {}).get("ActiveState")
+        if state not in ("active", "failed", "inactive", "activating", "deactivating"):
+            state = "unknown"
+        rows.append(dict(name=name, active=state == "active", state=state))
+    return rows
+
+
+def schedule(row, fields):
+    match = re.search(r"OnCalendar=([a-zA-Z0-9*/:., -]{1,80}) ;", fields.get("TimersCalendar", ""))
+    jitter = fields.get("RandomizedDelayUSec")
+    seconds = None
+    if jitter and re.fullmatch(r"(?:[0-9]+(?:min|s|h)? *)+", jitter):
+        seconds = sum(int(n)*{"min":60, "h":3600, "s":1, "":1}[unit]
+                      for n, unit in re.findall(r"([0-9]+)(min|h|s)?", jitter))
+    row.update(calendar=match[1] if match else None, jitter_s=seconds,
+               catch_up={"yes": True, "no": False}.get(fields.get("Persistent")))
+    if "ActiveState" in fields:
+        row["active"] = fields["ActiveState"] == "active"
+
+
+def freshness(ts, now, limit):
+    if type(ts) is not int or ts <= 0:
+        return dict(ts=None, limit_s=limit, status="missing")
+    state = "future" if ts > now+60 else "stale" if now-ts > limit else "ok"
+    return dict(ts=ts, limit_s=limit, status=state)
+
+
+def sources(data, now):
+    report = {row["id"]: row["evidence"] for row in data["report"]}
+    stamp = Path("/var/backups/demo-pi.last-success")
+    # One-shot daily evidence is generated together with R8 and R13.
+    return {
+        "history": freshness((data["latest"] or {}).get("ts"), now, 180),
+        "health": freshness(data["health"]["ts"], now, 900),
+        "snapshot": freshness(int(stamp.lstat().st_mtime) if stamp.is_file() and not stamp.is_symlink()
+                              else None, now, 36*3600),
+        "report": freshness(report.get("R8", {}).get("ts") or report.get("R13", {}).get("ts"), now, 36*3600),
+        "speedtest": freshness(data["speed"][-1]["ts"] if data["speed"] else None, now, 36*3600),
+        "maintenance": freshness(report.get("R23", {}).get("ts"), now, 36*3600),
+        "client_metrics": freshness(data["client_metrics"].get("ts"), now, 900),
+        "control_pin": freshness(report.get("R1", {}).get("pin_ts"), now, 36*3600),
+    }
+
+
+def completions(units):
+    rows = []
+    for name in sorted(JOBS):
+        fields = units.get(f"demo-{name}.service", {})
+        stamp = re.fullmatch(r"@([1-9][0-9]{0,10})", fields.get("InactiveEnterTimestamp", ""))
+        if stamp and fields.get("ActiveState") == "inactive" and fields.get("Result") == "success":
+            rows.append(dict(name=name, ts=int(stamp[1])))
+    return sorted(rows, key=lambda row: row["ts"], reverse=True)
+
+
+def deployments():
+    path = LIB / "demo-release/state.json"
+    if not path.exists():
+        return []
+    scopes = json.loads(small(path.parent / "scopes.json"))
+    entries = json.loads(small(path)).get("rows", [])
+    if not isinstance(entries, list) or len(entries) > 40:
+        raise ValueError("Invalid deployment record count")
+    out = []
+    for row in entries:
+        scope, issues = row["scope"], row["issues"]
+        if not (scope in scopes and re.fullmatch("[a-z][a-z0-9_]{0,31}", scope)
+                and re.fullmatch("[a-f0-9]{12}", row["commit"])
+                and type(row["ts"]) is int and 0 < row["ts"] < 10**11
+                and isinstance(issues, list) and 1 <= len(issues) <= 20
+                and all(re.fullmatch("[A-Z][0-9]{1,3}[a-z]?", item) for item in issues)):
+            raise ValueError("Invalid deployment record")
+        out.append(dict(scope=scope, issues=issues, ts=row["ts"], commit=row["commit"]))
+    return out
+
+
+def replay(db, start, api):
+    rows = db.execute("SELECT data FROM readings WHERE ts BETWEEN ? AND ? ORDER BY ts LIMIT 33",
+                      (start-960, start+900))
+    old = None
+    output = []
+    for raw, in rows:
+        r = api["Reading"](**json.loads(raw))
+        if r.ts >= start-900 and len(output) < 31:
+            item = sample(r, api["rates"](old, r))
+            output.append([item[k] for k in ("ts", "gateway_ms", "internet_ms", "dns_ms",
+                                             "dns_status", "cpu_busy_pct", "available_kib")])
+        old = r
+    return output
+
+
+def observations(db, now, api, coverage):
+    first, last = (db.execute(f"SELECT {op}(ts) FROM readings").fetchone()[0]
+                   for op in ("MIN", "MAX"))
+    rows = events(db)
+    truncated = bool(db.execute("SELECT 1 FROM events ORDER BY id DESC LIMIT 1 OFFSET 40").fetchone())
+    since = max(first or now, now-365*DAY)
+    if truncated and rows:
+        since = max(since, rows[-1]["start"])
+    coverage.update(first_ts=first, last_ts=last, events_since=since, events_truncated=truncated)
+    for row in rows[:10]:
+        row["replay"] = replay(db, row["start"], api)
+    return rows
+
+
+def optional_report(path, validate, limit=65536):
+    if not path.exists() and not path.is_symlink():
+        return None
+    raw = json.loads(small(path, limit))
+    if not isinstance(raw, dict) or type(raw.get("ts")) is not int or not 0 < raw["ts"] < 10**11:
+        raise ValueError("invalid report timestamp")
+    return validate(raw)
+
+
+def unsigned(value):
+    if value is not None and (type(value) is not int or not 0 <= value <= 2**63-1):
+        raise ValueError("invalid numeric report field")
+    return value
+
+
+def storage_report(raw):
+    keys = ("root_used", "snapshots", "releases", "packages", "images", "history", "other")
+    return dict(ts=raw["ts"], **{k+"_bytes": unsigned(raw[k+"_bytes"]) for k in keys})
+
+
+def job_report(raw):
+    states = {"ok", "running", "late", "missed", "failed", "unknown", "pending", "disabled", "catch_up", "deferred"}
+    def project(row, job):
+        if row["name"] not in JOBS or row["state"] not in states:
+            raise ValueError("invalid job report")
+        result = dict(name=row["name"], state=row["state"], due=unsigned(row.get("due")),
+                      finish=unsigned(row.get("finish")))
+        if job:
+            for key in ("trigger", "start", "next", "jitter_s", "last_success"):
+                result[key] = unsigned(row.get(key))
+            flag = row.get("catch_up")
+            if flag is not None and type(flag) is not bool:
+                raise ValueError("invalid catch-up setting")
+            result["catch_up"] = flag
+        return result
+    if not (isinstance(raw["jobs"], list) and isinstance(raw["events"], list)
+            and len(raw["jobs"]) <= 24 and len(raw["events"]) <= 120):
+        raise ValueError("invalid job inventory")
+    return dict(ts=raw["ts"], jobs=[project(x, True) for x in raw["jobs"]],
+                events=[project(x, False) for x in raw["events"]])
+
+
+def trend_report(raw):
+    end = unsigned(raw["end"])
+    if not end or end % 3600 or not 0 <= raw["ts"]-end < 3600 or type(raw["backfill"]) is not bool:
+        raise ValueError("invalid trend window")
+    out = dict(ts=raw["ts"], end=end, backfill=raw["backfill"], ranges={})
+    for days, step in ((7, 3600), (30, 14400), (90, 28800)):
+        bucket = raw["ranges"][str(days)]
+        rows = bucket["rows"]
+        if (type(bucket["step"]) is not int or bucket["step"] != step or not isinstance(rows, list)
+                or len(rows) != days*DAY//step):
+            raise ValueError("invalid chart dimensions")
+        for i, row in enumerate(rows):
+            if (not isinstance(row, list) or len(row) != 12 or type(row[0]) is not int
+                    or row[0] != end-days*DAY+i*step or type(row[1]) is not int
+                    or not 0 <= row[1] <= step or type(row[2]) is not bool
+                    or any(n is not None and (not row[1] or number(n) is None) for n in row[3:])):
+                raise ValueError("invalid chart row")
+        out["ranges"][str(days)] = dict(step=step, rows=rows)
+    return out
+
+
+def operation_report(key, row):
+    fields = {
+        "voltage": ("incidents", "incidents_24h", "last_incident_ts", "boots"),
+        "space": ("free_bytes", "reserve_bytes"),
+    }
+    result = {"ts": row["ts"]}
+    if key == "integrity":
+        allowed = ("ok", "failed", "unknown", "busy")
+        states = row["databases"]
+        result["databases"] = {db: states.get(db) if states.get(db) in allowed else "unknown"
+                               for db in ("history", "reliability", "trends", "containers")}
+        return result
+    for field in fields.get(key, ()):
+        result[field] = unsigned(row.get(field))
+    flags = {"voltage": ("active", "latched", "uncertain"), "space": ("defer",)}
+    for field in flags.get(key, ("deferred",)):
+        value = row.get(field)
+        if value is not None and type(value) is not bool:
+            raise ValueError("invalid operations flag")
+        result[field] = value
+    if "deferred" in result:
+        result["last_deferred_ts"] = unsigned(row.get("last_deferred_ts"))
+    return result
+
+
+def successful_jobs(completed, operations):
+    # A systemd ExecCondition skip can leave Result=success without a measurement.
+    decision = operations.get("speedtest") or {}
+    skipped = decision.get("ts") if decision.get("deferred") else decision.get("last_deferred_ts")
+    return [item for item in completed if not (
+        item["name"] == "speedtest" and skipped and abs(item["ts"]-skipped) <= 60)]
+
+
+def compare_periods():
+    path = LIB / "demo-trends/comparisons.json"
+    if not path.exists() and not path.is_symlink():
+        return None
+    raw = json.loads(small(path))
+    end = unsigned(raw["end"])
+    if not end or end % 3600 or end >= 10**11:
+        raise ValueError("invalid comparison time")
+    result = dict(end=end, windows={})
+    metrics = ("temperature_c", "cpu_busy_pct", "internet_ms", "gateway_ms")
+    for hours in (1, 6, 24, 168):
+        names = ["current", "week"]
+        if hours < 168:
+            names.append("day")
+        if hours in (1, 6):
+            names.append("hour" if hours == 1 else "previous")
+        window = {}
+        for name in names:
+            period = raw["windows"][str(hours)][name]
+            size = unsigned(period["samples"])
+            if size is None or size > hours*3600:
+                raise ValueError("invalid comparison size")
+            entry = dict(samples=size, counts={})
+            for key in metrics:
+                count = unsigned(period["counts"][key])
+                value = number(period[key])
+                if count is None or count > size or bool(count) != (value is not None):
+                    raise ValueError("invalid comparison metric")
+                entry[key] = value
+                entry["counts"][key] = count
+            for key in TARGETS:
+                sent, lost = (unsigned(period[key+"_"+kind]) for kind in ("sent", "lost"))
+                if None in (sent, lost) or lost > sent or sent > 2*size:
+                    raise ValueError("invalid packet counts")
+                entry[key+"_sent"] = sent
+                entry[key+"_lost"] = lost
+            window[name] = entry
+        result["windows"][str(hours)] = window
+    return result
+
+
+def workloads(now):
+    path = LIB / "demo-maintenance/containers.db"
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("unexpected container history path")
+    if not path.exists():
+        return None
+    groups = {"proxy": {}, "files": {}}
+    start = (now//3600-167)*3600
+    latest = None
+    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0.25)) as db:
+        db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 8192)
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workloads'").fetchone():
+            return None
+        rows = db.execute("SELECT ts,scope,cpu,memory FROM workloads WHERE ts BETWEEN ? AND ? "
+                          "ORDER BY ts DESC LIMIT 4096", (start,now))
+        for ts, scope, cpu, memory in rows:
+            if scope not in groups:
+                continue
+            if type(ts) is not int or number(cpu) is None or number(memory) is None:
+                raise ValueError("invalid workload data")
+            groups[scope].setdefault(ts//900*900, (round(cpu,2), round(memory,2)))
+            if latest is None:
+                latest = ts
+    if latest is None:
+        return None
+    result = dict(ts=latest, step=900, groups={}, week=dict(step=3600, groups={}))
+    for name, readings in groups.items():
+        result["groups"][name] = [[ts,*readings.get(ts,(None,None))]
+                                  for ts in range((now//900-95)*900, now+1, 900)]
+        hours = []
+        for ts in range(start, now+1, 3600):
+            observed = [readings[t] for t in range(ts,ts+3600,900) if t in readings]
+            means = [round(sum(x[k] for x in observed)/len(observed),2) if observed else None for k in (0,1)]
+            hours.append([ts,*means,len(observed)])
+        result["week"]["groups"][name] = hours
+    return result
+
+
+def resilience(now):
+    # This file lives on tmpfs. A full or read-only SD card must not hide its warning.
+    if not RESILIENCE.exists() and not RESILIENCE.is_symlink():
+        return None
+    raw = json.loads(small(RESILIENCE, 4096))
+    if not isinstance(raw, dict):
+        raise ValueError("invalid runtime status")
+
+    def section(key):
+        value = raw.get(key)
+        return value if isinstance(value, dict) else {}
+
+    def state(row):
+        value = row.get("state")
+        return value if value in ("ok", "failed", "stale", "unknown") else "unknown"
+
+    def timestamp(value):
+        return value if type(value) is int and 0 < value < 10**11 else None
+
+    def flag(value):
+        return value if type(value) is bool else None
+
+    ts = timestamp(raw.get("ts"))
+    disk, clock, updates = section("storage"), section("clock"), section("updates")
+    ro = flag(disk.get("read_only"))
+    storage_state = "failed" if ro is True else state(disk)
+    if ro is None and storage_state == "ok":
+        storage_state = "unknown"
+
+    synced = flag(clock.get("synced"))
+    jump = clock.get("jump_s")
+    if type(jump) is not int or abs(jump) >= 10**11:
+        jump = None
+    start = timestamp(clock.get("unreliable_from"))
+    end = timestamp(clock.get("unreliable_to"))
+    if jump is None or start is None or end is None or end < start:
+        jump = start = end = None
+    clock_state = "failed" if synced is False else state(clock)
+    if synced is None and clock_state == "ok":
+        clock_state = "unknown"
+
+    stamps = {key: timestamp(updates.get(key)) for key in ("index_ts", "install_ts", "failed_ts")}
+    update_state = state(updates)
+    if update_state == "ok" and (not stamps["index_ts"] or not stamps["install_ts"]):
+        update_state = "unknown"
+
+    return dict(ts=ts, freshness=freshness(ts, now, 180),
+                storage=dict(state=storage_state, read_only=ro),
+                clock=dict(state=clock_state, synced=synced, jump_s=jump,
+                           unreliable_from=start, unreliable_to=end),
+                updates=dict(state=update_state, **stamps))
+
+
+def snapshot(now):
+    errors = []
+    def read(label, fn, default):
+        try:
+            return fn()
+        except CATCH as exc:
+            print(f"{label} unavailable ({type(exc).__name__})", file=sys.stderr)
+            errors.append(label)
+            return default
+    data = dict(ts=now, errors=errors, latest=None, history=[], events=[], speed=[],
+                uptime_s=None, memory_total_kib=None, disk_total_bytes=None)
+    data["resilience"] = read("resilience", lambda: resilience(now), None)
+    data.update(read("system", system_info, {}))
+    data["health"] = read("health", health, dict(ts=None, ok=None, checks={}))
+    data["maintenance"] = read("maintenance", maintenance, [])
+    data["timers"] = read("timers", timers, [])
+    data["report"] = read("report", report, [])
+    data["deployments"] = read("deployments", deployments, [])
+    data["coverage"] = dict(deployments_since=data["deployments"][-1]["ts"] if data["deployments"] else None)
+    api = read("history_api", history_api, {})
+    empty = readings_empty()
+    path = LIB / "demo-history/history.sqlite3"
+    def history():
+        if path.is_symlink() or path.parent.is_symlink():
+            raise ValueError("unsafe database")
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0.25)) as db:
+            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 8192)
+            data["events"] = read("events", lambda: observations(db, now, api, data["coverage"]), [])
+            return readings(db, now, api)
+    data["history"], data["summary"] = read("history", history, ([], empty))
+    if data["history"]:
+        data["latest"] = data["history"][-1]
+    data["speed"], data["summary"]["speed"], daily = read(
+        "speed", lambda: speed(now, api), ([], dict(status="invalid", baseline_days=0), []))
+    data["broadband"] = dict(daily=daily, windows=read("broadband", lambda: broadband_windows(now), None))
+    units = read("services", manager, {})
+    data["services"] = service_state(units)
+    data["completed"] = completions(units)
+    for row in data["timers"]:
+        schedule(row, units.get(f"demo-{row['name']}.timer", {}))
+    data["release"] = read("release", release, None)
+    data["versions"] = read("versions", versions, {})
+    data["client_metrics"] = read("client_metrics", client_metrics, {})
+    telemetry = LIB / "demo-telemetry"
+    data["job_history"] = read("job_history", lambda: optional_report(telemetry/"timers.json", job_report), None)
+    data["storage"] = read("storage", lambda: optional_report(telemetry/"storage.json", storage_report), None)
+    data["trends"] = read("trends", lambda: optional_report(
+        LIB/"demo-trends/trends.json", trend_report, 128*1024), None)
+    data["workloads"] = read("workloads", lambda: workloads(now), None)
+    data["comparisons"] = read("comparisons", compare_periods, None)
+    data["operations"] = {}
+    for key in ("integrity", "voltage", "space", "speedtest", "trends", "restore"):
+        base = LIB/"demo-ops" if key in ("integrity", "voltage") else OPS_RUNTIME
+        data["operations"][key] = read(key, lambda: optional_report(
+            base/(key+".json"), lambda row: operation_report(key,row)), None)
+    data["completed"] = successful_jobs(data["completed"], data["operations"])
+    data["freshness"] = read("freshness", lambda: sources(data, now), {})
+    return data
+
+
+def readings_empty():
+    return dict(samples=0, sd_written_bytes=0, sd_observed_seconds=0,
+                lookup_failures=0, last_lookup_failure_ts=None, last_issue_ts=None,
+                dns_only_failures=0, last_dns_only_failure_ts=None,
+                loss={t: dict(sent=0, lost=0, pct=None) for t in TARGETS},
+                latency={t: dict(count=0, p50_ms=None, p95_ms=None, p99_ms=None) for t in TARGETS},
+                classifications=dict.fromkeys(CLASSES, 0))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 1:
+        raise SystemExit("demo-ui-data takes no arguments")
+    payload = json.dumps(snapshot(int(time.time())), allow_nan=False, separators=(",", ":"))
+    if len(payload) > 512*1024 - 1:
+        raise SystemExit("snapshot size limit exceeded")
+    print(payload)

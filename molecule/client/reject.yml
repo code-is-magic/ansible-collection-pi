@@ -1,0 +1,21 @@
+---
+- name: Check that invalid metadata reaches a role assertion
+  block:
+    - name: Apply the validation tasks to a bad candidate
+      ansible.builtin.include_role:
+        name: pi_tailscale
+        tasks_from: validate
+      vars:
+        pi_target:
+          architecture: "{{ item.arch | default('aarch64') }}"
+        pi_tailscale_version: "{{ item.version | default('1.2.3') }}"
+        pi_tailscale_sha256: "{{ item.digest | default('a' * 64) }}"
+    - name: Require rejection
+      ansible.builtin.fail:
+        msg: Client validation accepted an invalid input.
+  rescue:
+    - name: Accept only explicit input validation failures
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_result.assertion is defined
+          - ansible_failed_result.evaluated_to == false

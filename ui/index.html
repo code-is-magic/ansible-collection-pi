@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f7f8f5">
+    <title>@@pi.hostname@@</title>
+    <link rel="icon" href="./mark.svg" type="image/svg+xml">
+    <script type="module" src="./main.js"></script>
+  </head>
+  <body>
+    <header><div class="wrap">
+      <div class="brandline">
+        <a class="brand" href="#overview" aria-label="@@pi.hostname@@ home" rel="home"><img src="./mark.svg" width="36" height="36" alt=""><span class="device-name">@@pi.hostname@@</span></a>
+        <nav aria-label="Dashboard views"></nav>
+        <div class="tools">
+          <div id="sync" role="status"></div>
+          <label class="appearance" data-mode="system">
+            <svg aria-hidden="true" class="icon" viewBox="0 0 24 24">
+              <g class="system"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/></g>
+              <g class="day"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+              <path class="night" d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/>
+              <g class="contrast"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3v18a9 9 0 0 0 0-18Z"/></g>
+            </svg>
+            <select aria-label="Appearance" id="appearance" title="Appearance">
+              <option value="system">System</option><option value="day">Day</option>
+              <option value="night">Night</option><option value="contrast">High contrast</option>
+            </select>
+          </label>
+        </div>
+      </div>
+    </div></header>
+    <main class="wrap"><div id="banner" role="alert"></div><div id="content">
+      <p class="loading">Loading device status…</p>
+      <noscript>JavaScript is required for the local dashboard.</noscript>
+    </div></main>
+    <footer class="wrap">Read-only · Refreshes every 45s while visible · @@pi.city@@ time</footer>
+  </body>
+</html>

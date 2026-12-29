@@ -1,0 +1,11 @@
+[Unit]
+Description=Demo Pi {{ item }} schedule
+
+[Timer]
+OnCalendar={{ pi_schedule[item].calendar }}
+AccuracySec=1s
+RandomizedDelaySec={{ pi_schedule[item].jitter_seconds | default(0) }}s
+Persistent={{ 'true' if pi_schedule[item].catch_up | default(false) else 'false' }}
+
+[Install]
+WantedBy=timers.target

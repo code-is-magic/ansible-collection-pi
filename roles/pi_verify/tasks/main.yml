@@ -1,0 +1,58 @@
+---
+- name: Require a digest-pinned verification image and developer account
+  ansible.builtin.assert:
+    that:
+      - pi_verify_image is match('^[a-z0-9./_-]+@sha256:[a-f0-9]{64}$')
+      - pi_target | pi_validate_target
+
+- name: Check editor, build chain and isolated Python environment
+  ansible.builtin.shell: |
+    set -eu
+    test "$(id -un)" = {{ pi_target.user | quote }}
+    test -w {{ pi_target.workspace | quote }}
+    vim --version >/dev/null
+    git --version
+    pipx --version
+    tmux -V
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    printf '%s\n' 'int main(void) {return 0;}' | cc -x c - -o "$work/check"
+    "$work/check"
+    python3 -m venv "$work/env"
+    "$work/env/bin/python" -c 'import ssl, sys; assert sys.version_info >= (3, 13) and sys.prefix != sys.base_prefix; print(sys.version)'
+  changed_when: false
+- name: Check Docker access, Compose and Buildx without sudo
+  ansible.builtin.shell: |
+    set -eu
+    id -nG | tr ' ' '\n' | grep -Fx docker
+    docker version
+    docker compose version
+    docker buildx version
+  changed_when: false
+- name: Run a disposable ARM64 container without sudo
+  ansible.builtin.command:
+    argv: [docker, run, --rm, --network, none, "{{ pi_verify_image }}"]
+  register: hello
+  failed_when: hello.rc != 0 or 'Hello from Docker!' not in hello.stdout
+  changed_when: "'Downloaded newer image' in hello.stderr"
+- name: Confirm the installed remote server matches the Mac VS Code build
+  tags: [never, vscode]
+  block:
+    - name: Read local VS Code build
+      ansible.builtin.command: code --version
+      delegate_to: localhost
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: editor
+      changed_when: false
+    - name: Validate local commit identifier
+      ansible.builtin.assert:
+        that: editor.stdout_lines[1] is match('^[a-f0-9]{40}$')
+    - name: Run matching ARM64 server binary
+      ansible.builtin.command:
+        argv:
+          - "/home/{{ pi_target.user }}/.vscode-server/bin/{{ editor.stdout_lines[1] }}/bin/code-server"
+          - --version
+      register: server
+      changed_when: false
+      failed_when: server.rc != 0 or editor.stdout_lines[1] not in server.stdout_lines or 'arm64' not in server.stdout_lines

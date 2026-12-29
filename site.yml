@@ -1,0 +1,57 @@
+---
+# Routine convergence only. The wrapper applies each scope separately for the ledger.
+# Without tags this playbook runs read-only identity and health checks.
+- name: Verify the target before any managed operation
+  hosts: demo-pi
+  gather_facts: true
+  tags: always
+  tasks:
+    - name: Require the approved Pi and existing tailnet identity
+      ansible.builtin.assert:
+        that:
+          - pi_target_enabled | default(false)
+          - pi_target | pi_validate_target
+          - inventory_hostname == pi_target.hostname
+          - ansible_user == pi_target.user
+          - ansible_facts.hostname == pi_target.hostname
+          - ansible_facts.architecture == pi_target.architecture
+          - ansible_facts.distribution_release == pi_target.release
+          - ansible_facts.tailscale0.ipv4.address == pi_target.tailnet_ipv4
+          - ('ListenStream=' ~ pi_target.tailnet_ipv4 ~ ':80') in (lookup('file', inventory_dir ~ '/roles/pi_edge/files/demo-edge.socket') | pi_render(pi_target)).splitlines()
+          - pi_target.magic_dns in (lookup('file', inventory_dir ~ '/roles/pi_proxy/files/routes.yml') | pi_render(pi_target))
+        fail_msg: Review enrollment and fixed endpoint and recovery settings before managing this Pi.
+
+- name: Install development and container prerequisites
+  ansible.builtin.import_playbook: playbooks/dev.yml
+  tags: [never, managed, dev]
+
+- name: Converge verified toolchains
+  ansible.builtin.import_playbook: playbooks/languages.yml
+  tags: [never, managed, languages]
+
+- name: Stage the development workspace
+  ansible.builtin.import_playbook: playbooks/containers.yml
+  tags: [never, managed, containers]
+
+- name: Converge history, reliability checks and maintenance
+  ansible.builtin.import_playbook: playbooks/fleet.yml
+  tags: [never, managed, fleet]
+
+- name: Collect completion and storage evidence
+  ansible.builtin.import_playbook: playbooks/telemetry.yml
+  tags: [never, managed, telemetry]
+
+- name: Protect storage, clock and update checks
+  ansible.builtin.import_playbook: playbooks/resilience.yml
+  tags: [never, managed, resilience]
+
+- name: Apply optional space safeguards and database checks
+  ansible.builtin.import_playbook: playbooks/wave4.yml
+  tags: [never, managed, wave4]
+
+- name: Publish bounded client metrics
+  ansible.builtin.import_playbook: playbooks/client_metrics.yml
+  tags: [never, managed, client_metrics]
+
+- name: Check the deployed host
+  ansible.builtin.import_playbook: playbooks/health.yml

@@ -1,0 +1,53 @@
+---
+- name: Verify fresh SSH, root access, services and root filesystem headroom
+  ansible.builtin.shell: |
+    set -eu
+    test "$(sudo -n id -u)" = 0
+    for service in tailscaled ssh docker prometheus-node-exporter apt-daily-upgrade.timer; do
+      systemctl is-active --quiet "$service" || { echo "$service not active" >&2; exit 1; }
+    done
+    df -P / | awk 'NR==2 {print; if ($5+0 > 90) {print "Less than 10% free" > "/dev/stderr"; exit 1}}'
+    grep -w memory /sys/fs/cgroup/cgroup.controllers || { echo 'Missing memory controller' >&2; exit 1; }
+    test "$(cat /sys/class/watchdog/watchdog0/state)" = active || { echo 'Watchdog inactive' >&2; exit 1; }
+    docker info --format '{% raw %}{{.LoggingDriver}}{% endraw %}' | grep -Fx local || { echo 'Missing Docker log rotation' >&2; exit 1; }
+  changed_when: false
+- name: Check that the exporter serves filesystem data over Headscale
+  ansible.builtin.uri:
+    url: "http://{{ pi_target.tailnet_ipv4 }}:9100/metrics"
+    use_proxy: false
+    return_content: true
+    timeout: 10
+  delegate_to: localhost
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  register: scrape
+  failed_when: scrape.status != 200 or 'node_filesystem_avail_bytes' not in scrape.content
+  no_log: true
+- name: Require a digest-pinned optional health image
+  ansible.builtin.assert:
+    that: pi_health_image is match('^[a-z0-9./_:-]+@sha256:[a-f0-9]{64}$')
+  tags: [never, container]
+
+- name: Confirm the kernel enforces the container memory limit
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - --rm
+      - --network
+      - none
+      - --memory=128m
+      - --memory-swap=128m
+      - --user
+      - vscode
+      - "{{ pi_health_image }}"
+      - python
+      - -c
+      - |
+        import os, sys
+        from pathlib import Path
+        limit = Path('/sys/fs/cgroup/memory.max').read_text().strip()
+        if limit != '134217728' or os.getuid() == 0 or sys.version_info[:2] != (3, 13):
+            raise SystemExit('Expected 128 MiB memory limit and non-root Python 3.13')
+  changed_when: false
+  tags: [never, container]

@@ -1,0 +1,86 @@
+---
+- name: Check release pin
+  ansible.builtin.import_tasks: validate.yml
+
+- name: Require the selected platform before replacing the client
+  ansible.builtin.assert:
+    that:
+      - pi_target | pi_validate_target
+      - inventory_hostname == pi_target.hostname
+      - ansible_facts.hostname == pi_target.hostname
+      - ansible_facts.architecture == pi_target.architecture
+      - ansible_facts.tailscale0.ipv4.address == pi_target.tailnet_ipv4
+      - not ansible_check_mode
+    fail_msg: Client replacement requires the expected live tailnet and a real paired verification.
+
+- name: Fetch and verify official ARM64 archive
+  ansible.builtin.get_url:
+    url: "https://pkgs.tailscale.com/stable/tailscale_{{ pi_tailscale_version }}_arm64.tgz"
+    dest: "/var/cache/tailscale-{{ pi_tailscale_version }}.tgz"
+    checksum: "sha256:{{ pi_tailscale_sha256 }}"
+    mode: '0644'
+    timeout: 60
+- name: Prepare staging directory
+  ansible.builtin.file:
+    path: "{{ pi_tailscale_stage }}"
+    state: directory
+    mode: '0755'
+- name: Extract release
+  ansible.builtin.unarchive:
+    src: "/var/cache/tailscale-{{ pi_tailscale_version }}.tgz"
+    dest: "{{ pi_tailscale_stage }}"
+    remote_src: true
+    extra_opts: [--strip-components=1]
+- name: Compare both live binaries
+  ansible.builtin.command: "cmp -s {{ pi_tailscale_stage }}/{{ item.name }} {{ item.path }}"
+  loop: "{{ pi_tailscale_binaries }}"
+  register: comparison
+  failed_when: comparison.rc not in [0, 1]
+  changed_when: false
+- name: Guard the remote connection during a real version change
+  when: 1 in (comparison.results | map(attribute='rc') | list)
+  block:
+    - name: Save known working pair
+      ansible.builtin.copy:
+        remote_src: true
+        src: "{{ item.path }}"
+        dest: "{{ pi_tailscale_stage }}/previous-{{ item.name }}"
+        mode: '0755'
+      loop: "{{ pi_tailscale_binaries }}"
+    - name: Arm independent rollback
+      ansible.builtin.command:
+        argv:
+          - systemd-run
+          - --unit=demo-ts-rollback
+          - --on-active=120s
+          - /bin/sh
+          - -ec
+          - |
+            install -m755 {{ pi_tailscale_stage }}/previous-tailscale /usr/bin/tailscale
+            install -m755 {{ pi_tailscale_stage }}/previous-tailscaled /usr/sbin/tailscaled
+            systemctl restart tailscaled
+    - name: Replace both binaries
+      ansible.builtin.copy:
+        remote_src: true
+        src: "{{ pi_tailscale_stage }}/{{ item.name }}"
+        dest: "{{ item.path }}"
+        mode: '0755'
+      loop: "{{ pi_tailscale_binaries }}"
+    - name: Schedule restart locally so SSH can disconnect
+      ansible.builtin.command: systemd-run --on-active=2s /usr/bin/systemctl restart tailscaled
+    - name: Wait for service restart
+      ansible.builtin.pause:
+        seconds: 6
+    - name: Verify new daemon with independent tailnet SSH
+      ansible.builtin.command: tailscale version --daemon
+      vars:
+        ansible_ssh_args: -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=5
+      register: live
+      retries: 5
+      delay: 4
+      until: "live.rc == 0 and ('Daemon: ' ~ pi_tailscale_version) in live.stdout"
+      changed_when: false
+    - name: Disarm rollback after new login
+      ansible.builtin.systemd_service:
+        name: demo-ts-rollback.timer
+        state: stopped

@@ -1,0 +1,23 @@
+[Unit]
+Description=Demo Pi {{ item }} job
+After=docker.service demo-snapshot.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/demo-maintenance {{ item }}
+WorkingDirectory=/var/lib/demo-maintenance
+Environment=HOME=/var/lib/demo-maintenance
+UMask=0077
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=768M
+TimeoutStartSec={{ '45min' if item == 'maintenance' else '5min' }}
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/demo-maintenance
+{% if item == 'maintenance' %}
+ReadWritePaths=/var/backups/demo-pi
+{% elif item == 'apt-cache' %}
+ReadWritePaths=/var/cache/apt/archives
+{% endif %}

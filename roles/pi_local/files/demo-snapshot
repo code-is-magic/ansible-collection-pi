@@ -1,0 +1,35 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+# Keep fd 9 open until all commands and cleanup finish, including snapshot retention.
+exec 9</etc/demo-pi
+/usr/local/sbin/demo-restic --acquire-only 9
+restic=(/usr/local/sbin/demo-restic --locked-fd 9)
+sources=(@@pi.workspace@@ /etc/docker /etc/systemd/system /boot/firmware/config.txt /boot/firmware/cmdline.txt)
+if [[ -d /var/lib/demo-speedtest/results ]]; then
+    sources+=(/var/lib/demo-speedtest/results)
+fi
+volumes=$(docker volume ls --filter driver=local -q)
+if [[ -n "$volumes" ]]; then
+    running=$(docker ps -q)
+    if [[ -n "$running" ]]; then
+        echo 'Running containers and local volumes present. Arrange application-consistent backup.' >&2
+        exit 1
+    fi
+    while IFS= read -r volume; do
+        [[ "$volume" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || { echo 'Invalid Docker volume name' >&2; exit 1; }
+        source_dir="/var/lib/docker/volumes/$volume/_data"
+        [[ -d "$source_dir" && ! -L "$source_dir" ]] || { echo 'Expected Docker volume directory missing' >&2; exit 1; }
+        sources+=("$source_dir")
+    done <<< "$volumes"
+fi
+bytes=$(du --apparent-size -x -B1 -cs --exclude=node_modules --exclude=.venv --exclude=__pycache__ "${sources[@]}" | tail -1 | cut -f1)
+available=$(df -B1 --output=avail /var/backups/demo-pi | tail -1)
+if (( bytes > 4*1024**3 || available < bytes + 9*1024**3 )); then
+    echo 'Input exceeds 4 GiB or insufficient SD card reserve for snapshot' >&2
+    exit 1
+fi
+"${restic[@]}" backup --quiet --one-file-system --tag demo-local --exclude node_modules --exclude .venv --exclude __pycache__ "${sources[@]}"
+"${restic[@]}" forget --quiet --tag demo-local --group-by host --keep-daily 7 --keep-weekly 4 --prune
+"${restic[@]}" check --quiet
+touch /var/backups/demo-pi.last-success

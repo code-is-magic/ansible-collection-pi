@@ -1,0 +1,12 @@
+[Unit]
+Description=One bounded internet speed measurement
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=@@pi.user@@
+ExecStart=/usr/local/bin/demo-speedtest
+SyslogIdentifier=demo-speedtest
+TimeoutStartSec=330s

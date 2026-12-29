@@ -1,0 +1,15 @@
+---
+- name: Validate an alternate client release without downloading or activating it
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    pi_target:
+      architecture: aarch64
+    pi_tailscale_version: '1.2.3'
+    pi_tailscale_sha256: "{{ 'a' * 64 }}"
+  tasks:
+    - name: Run only the role input checks
+      ansible.builtin.import_role:
+        name: pi_tailscale
+        tasks_from: validate

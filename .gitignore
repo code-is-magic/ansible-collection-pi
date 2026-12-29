@@ -1,0 +1,16 @@
+.env*
+.build/
+.venv/
+__pycache__/
+.claude/
+
+issues/
+profiles/
+*.key
+*.pem
+*.vault
+*.p12
+*.pfx
+*.img
+*.img.xz
+*.secret

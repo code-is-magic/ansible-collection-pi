@@ -1,0 +1,6 @@
+---
+- name: Publish local Tailscale client counters on the existing Pi collector
+  hosts: demo-pi
+  become: true
+  roles:
+    - pi_client_metrics

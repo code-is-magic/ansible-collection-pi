@@ -1,0 +1,21 @@
+[Unit]
+Description=Record disk reserve, supply incidents and integrity evidence
+After=demo-health.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/demo-ops
+StateDirectory=demo-ops
+StateDirectoryMode=0700
+RuntimeDirectory=demo-ops
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+Nice=19
+IOSchedulingClass=idle
+MemoryMax=96M
+TimeoutStartSec=45s

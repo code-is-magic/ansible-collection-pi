@@ -1,0 +1,49 @@
+#!/bin/sh
+# Local failback survives controller disconnect. No network or Docker daemon changes.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 077
+pending=/run/demo-edge-pending
+timer=demo-edge-failback
+exec 9>/run/demo-edge.lock
+flock -w 20 9
+
+case "${1:-}" in
+  switch)
+    test ! -e "$pending"
+    systemctl is-active --quiet demo-ui.socket
+    systemctl is-enabled --quiet demo-ui.socket
+    systemctl is-active --quiet demo-proxy.service
+    systemctl is-active --quiet demo-ui-backend.socket
+    systemd-run --quiet --unit="$timer" --collect --on-active=120s \
+        --timer-property=AccuracySec=1s /usr/local/sbin/demo-edge-control timeout
+    systemctl is-active --quiet "$timer.timer"
+    touch "$pending"
+    systemctl stop demo-ui.socket demo-ui.service
+    systemctl start demo-edge.socket
+    ;;
+  confirm)
+    test -e "$pending"
+    systemctl is-active --quiet "$timer.timer"
+    systemctl is-active --quiet demo-edge.socket
+    systemctl enable demo-edge.socket
+    systemctl disable demo-ui.socket
+    systemctl stop "$timer.timer"
+    rm -f "$pending"
+    ;;
+  timeout|rollback)
+    if [ "$1" = timeout ] && [ ! -e "$pending" ]; then exit 0; fi
+    systemctl stop demo-edge.socket demo-edge.service
+    systemctl enable --now demo-ui.socket
+    systemctl disable demo-edge.socket
+    if systemctl is-active --quiet "$timer.timer"; then systemctl stop "$timer.timer"; fi
+    rm -f "$pending"
+    systemctl disable --now demo-proxy.service demo-exporter-backend.socket
+    systemctl stop demo-exporter-backend.service
+    ;;
+  *)
+    echo 'Expected switch, confirm, timeout or rollback' >&2
+    exit 2
+    ;;
+esac

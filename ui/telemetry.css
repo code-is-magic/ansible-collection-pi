@@ -1,0 +1,23 @@
+.support,.survey,.summary-box{font-size:14px}
+.support,.summary-box>div{display:flex;align-items:center;gap:15px;flex-wrap:wrap}
+.support button,.summary-box button{background:var(--green);color:var(--on-green);padding:12px 16px;border-radius:10px;font-weight:600;min-height:44px}
+.summary-box{width:min(92vw,550px);border:1px solid var(--line);border-radius:18px;color:var(--ink);padding:22px}
+.summary-box::backdrop{background:#0b2625a1}
+.summary-box .note,.survey p{margin:12px 0;line-height:1.6}
+.summary-box textarea{resize:vertical;width:100%;height:min(36vh,255px);padding:12px;font:14px/1.6 monospace;border:1px solid var(--field);border-radius:8px}
+.summary-box>div{justify-content:end}
+#close-summary{color:var(--ink);background:var(--soft)}
+.survey>b{font-size:28px;display:block;margin-top:18px}
+.chart-meta small{line-height:1.5}
+.chart .range,.range{max-width:100%;flex-wrap:wrap}
+.range button{padding:7px 6px}
+@media(max-width:560px){
+  .sections{flex-wrap:wrap;gap:0}
+  .sections a{font-size:12px;padding:12px 2px}
+  .range small{display:none}
+  .range{justify-content:space-between;width:100%}
+  .range button{min-width:36px;font-size:12px}
+  .support{gap:10px}
+}
+@media(max-width:380px){.sections a{font-size:11px}}
+.summary-box h2{font-size:21px}

@@ -1,0 +1,11 @@
+[Unit]
+Description=Publish local Pi health to Node Exporter
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/demo-health
+TimeoutStartSec=60
+ProtectSystem=strict
+ReadWritePaths=/var/lib/prometheus/node-exporter
+PrivateTmp=yes
+NoNewPrivileges=yes

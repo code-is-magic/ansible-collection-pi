@@ -1,0 +1,6 @@
+---
+- name: Publish the last completed local speed measurement
+  hosts: demo-pi
+  become: true
+  roles:
+    - pi_publisher

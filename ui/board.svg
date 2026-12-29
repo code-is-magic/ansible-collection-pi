@@ -1,0 +1,25 @@
+<svg viewBox="0 0 270 175" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <pattern id="pins" width="5" height="5" patternUnits="userSpaceOnUse"><circle cx="2.5" cy="2.5" r="1.35" fill="#e7d18b"/></pattern>
+    <pattern id="pads" width="7" height="7" patternUnits="userSpaceOnUse"><rect x="1" y="1" width="4" height="3" rx=".8" fill="#8bd9b2"/></pattern>
+    <linearGradient id="metal" x2=".35" y2="1"><stop stop-color="#d6f5e4"/><stop offset="1" stop-color="#7bbfa8"/></linearGradient>
+    <linearGradient id="pcb" x2=".75" y2="1"><stop stop-color="#21896d"/><stop offset="1" stop-color="#115344"/></linearGradient>
+  </defs>
+  <g transform="translate(28 43) skewY(-7) scale(1 .91)" stroke-linejoin="round">
+    <rect width="209" height="134" rx="11" y="5" fill="#0a302c" stroke="#448375"/>
+    <rect width="209" height="134" rx="11" fill="url(#pcb)" stroke="#6ac4a2" stroke-width="1.6"/>
+    <g stroke="#6bd2a4" stroke-width="1" fill="none" opacity=".7">
+      <path d="M85 64H46L32 50H2m80 20H49L32 53H4m93 21H45L29 58H0m86 20H56L26 108H3m92-27H59L35 105H22m68-20H60L39 106v18M75 54V26l9-9m-4 37V27l10-10m-5 37V28l11-11m-6 37V29l12-12M47 17v12l25 25M42 17v12l25 25M37 17v12l25 25M32 17v12l22 22v8H18M88 85l19 19v28m-24-46 20 20v21m-25-40 20 20v23M110 62h40l24-24h24m-88 29h41l25-25h22m-88 30h51l13 13h28m-92-8h48l16 16h28M98 50l20-20h73m-88 20 16-16h72m-82 16 11-11h56m-63 44 24 24h48m-77-24 28 28h53"/>
+    </g>
+    <g fill="#143a36" stroke="#b2dcb6" stroke-width="3"><circle cx="11" cy="11" r="5"/><circle cx="148" cy="11" r="5"/><circle cx="11" cy="123" r="5"/><circle cx="148" cy="123" r="5"/></g>
+    <rect x="23" y="4" width="106" height="14" rx="2" fill="#153835"/><rect x="25" y="5" width="100" height="10" fill="url(#pins)"/>
+    <path d="M14 26h34v17H14zM53 24h13v15H53zM114 91h31v15h-31zM118 20h17v25h-17zM34 81h19v18H34z" fill="url(#pads)"/>
+    <g fill="#0e3430" stroke="#90d2ab"><rect x="67" y="46" width="44" height="44" rx="4"/><rect x="124" y="54" width="23" height="26" rx="2"/><rect x="8" y="72" width="18" height="21" rx="2"/></g>
+    <g fill="url(#metal)" stroke="#d2f3dc"><rect x="71" y="50" width="36" height="36" rx="2"/><rect y="44" width="21" height="22"/><rect x="25" y="119" width="21" height="18" rx="2"/><rect x="57" y="123" width="18" height="14"/><rect x="79" y="123" width="18" height="14"/></g>
+    <g stroke="#2a6855" fill="none" stroke-width="2"><path d="M78 68h6l3-7 5 14 3-7h6"/></g>
+    <g fill="#092f2b" stroke="#aedfc5"><rect x="160" y="8" width="56" height="34" rx="2"/><rect x="160" y="52" width="56" height="34" rx="2"/><rect x="163" y="96" width="53" height="34" rx="2"/></g>
+    <g fill="url(#metal)"><path d="M160 8h52v30h-52zM160 52h52v30h-52zM163 96h49v30h-49z"/></g>
+    <path stroke="#518873" stroke-width="3" d="M171 16h8m0 13h-8m0 32h8m0 13h-8"/><path d="M27 132h17m14 2h16m6 0h16" stroke="#204943" stroke-width="3"/>
+    <rect x="112" y="117" width="16" height="20" fill="#123735" rx="3"/><circle cx="6" cy="103" r="3" fill="#b7fe7b"/><circle cx="6" cy="103" r="7" fill="#bef88b" opacity=".17"/>
+  </g>
+</svg>

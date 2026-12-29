@@ -1,0 +1,17 @@
+[Unit]
+Description=Observe failed system services alongside Pi health checks
+After=demo-boot.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/demo-report observe
+StateDirectory=demo-reliability
+StateDirectoryMode=0700
+RuntimeDirectory=demo-observe
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+TimeoutSec=20s
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes

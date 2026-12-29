@@ -1,0 +1,19 @@
+[Unit]
+Description=Read-only Pi dashboard
+Requires=demo-ui-data.socket
+After=demo-ui-data.socket
+
+[Service]
+ExecStart=/usr/local/sbin/demo-ui
+User=demo-ui
+Group=demo-ui
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=64M
+TasksMax=12
+TimeoutStopSec=12s

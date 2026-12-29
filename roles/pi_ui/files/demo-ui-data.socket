@@ -1,0 +1,13 @@
+[Unit]
+Description=Private dashboard data reader
+
+[Socket]
+ListenStream=/run/demo-ui-data.sock
+SocketGroup=demo-ui
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

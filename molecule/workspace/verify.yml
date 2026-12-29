@@ -1,0 +1,33 @@
+---
+- name: Check the exact deployed workspace tree, modes and content
+  hosts: editor-a,editor-b
+  connection: local
+  gather_facts: false
+  vars_files: [fixtures.yml]
+  vars:
+    root: "{{ pi_target.workspace }}"
+    other: "{{ (fixtures.keys() | list | difference([inventory_hostname])) | first }}"
+    folder: "{{ root }}/python-dev/.devcontainer"
+  tasks:
+    - name: Inspect the workspace directory
+      ansible.builtin.stat:
+        path: "{{ folder }}"
+      register: folder_info
+    - name: Inspect all copied files including hidden metadata
+      ansible.builtin.find:
+        paths: "{{ root }}"
+        recurse: true
+        hidden: true
+      register: files
+    - name: Confirm only the supplied project metadata was copied
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | sort == ['editor-a', 'editor-b']
+          - fixtures[inventory_hostname].workspace != fixtures[other].workspace
+          - lookup('file', pi_workspace_metadata_src) != lookup('file', playbook_dir ~ '/' ~ fixtures[other].metadata)
+          - folder_info.stat.isdir
+          - folder_info.stat.mode == '0750'
+          - files.matched == 1
+          - files.files[0].path == folder ~ '/devcontainer.json'
+          - files.files[0].mode == '0644'
+          - lookup('file', files.files[0].path) == lookup('file', pi_workspace_metadata_src)

@@ -1,0 +1,16 @@
+---
+ansible:
+  executor:
+    args:
+      ansible_playbook:
+        - --inventory=editor-a,editor-b,
+        - --connection=local
+  playbooks:
+    converge: converge.yml
+    verify: verify.yml
+scenario:
+  test_sequence:
+    - syntax
+    - converge
+    - idempotence
+    - verify

@@ -1,0 +1,13 @@
+---
+# Two synthetic inventory names, both local and isolated from the real workspace.
+fixtures:
+  editor-a:
+    workspace: other workspace
+    metadata: example.json
+  editor-b:
+    workspace: sandbox/second
+    metadata: second.json
+ansible_python_interpreter: "{{ ansible_playbook_python }}"
+pi_target:
+  workspace: "{{ lookup('env', 'PI_TEST_ROOT', default=undef()) }}/{{ fixtures[inventory_hostname].workspace }}"
+pi_workspace_metadata_src: "{{ playbook_dir }}/{{ fixtures[inventory_hostname].metadata }}"

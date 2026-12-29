@@ -1,0 +1,923 @@
+{
+  "P4": {
+    "category": "System",
+    "title": "Pi health checks",
+    "purpose": "Checks SSH, Docker, Tailscale, Node Exporter, systemd, temperature, storage, recent backups, watchdog and power.",
+    "interpretation": "A failed check means the last sample found a problem. A missing or old timestamp means monitoring itself may have stopped.",
+    "action": "Check the failed item first. Confirm the timer and last run before trusting a green result.",
+    "command": "sudo /usr/local/sbin/demo-report",
+    "dependencies": [
+      "P5",
+      "P7",
+      "R4",
+      "H24"
+    ],
+    "timer": "health",
+    "retention": "Latest result only"
+  },
+  "N2": {
+    "category": "Network",
+    "title": "Connectivity history",
+    "purpose": "Records the gateway, public reachability, DNS, Tailscale and system counters on the Pi.",
+    "interpretation": "An open event has no observed recovery. A gap or reboot makes the actual recovery time unknown. Brief disruptions can fall between samples.",
+    "action": "Compare the event window with link changes, latency and power warnings.",
+    "command": "sudo /usr/local/sbin/demo-history events --limit 20",
+    "dependencies": [
+      "R15/R16",
+      "R17",
+      "R20",
+      "R21"
+    ],
+    "timer": "history",
+    "retention": "90 days of samples and 365 days of closed events"
+  },
+  "R28": {
+    "category": "Maintenance",
+    "title": "Daily reliability report",
+    "purpose": "Combines saved disk, file and drift checks with current health, backup and network evidence.",
+    "interpretation": "Learning needs more observations. Pending means the first run is still ahead. Stale or missing evidence cannot establish health.",
+    "action": "Review the named issue and its last observation. A report exit code of 1 means findings and 2 means the report itself failed.",
+    "command": "sudo /usr/local/sbin/demo-report",
+    "dependencies": [
+      "P4",
+      "P5",
+      "N2",
+      "R23"
+    ],
+    "timer": "reliability",
+    "retention": "90 days of daily records"
+  },
+  "R23": {
+    "category": "Maintenance",
+    "title": "Local Ansible audit",
+    "purpose": "Runs a scoped Ansible check on the Pi. Also starts other maintenance checks when due.",
+    "interpretation": "It checks selected local settings without applying changes. Passing does not verify every project file.",
+    "action": "Compare a failed audit with the latest controller changes before reapplying anything.",
+    "command": "sudo /usr/local/sbin/demo-maintenance report",
+    "dependencies": [
+      "R6"
+    ],
+    "timer": "maintenance",
+    "retention": "Latest result only"
+  },
+  "R24": {
+    "category": "System",
+    "title": "Container usage",
+    "purpose": "Samples CPU and memory use of running Docker containers without collecting commands or logs.",
+    "interpretation": "An empty inventory can be normal. A failed sample means usage is unknown.",
+    "action": "Compare high usage with system memory and CPU before launching another build.",
+    "command": "sudo /usr/local/sbin/demo-maintenance report",
+    "dependencies": [
+      "I9"
+    ],
+    "timer": "containers",
+    "retention": "30 days of container measurements"
+  },
+  "P5": {
+    "category": "Recovery",
+    "title": "Restic restore points",
+    "purpose": "Backs up the code workspace, Docker and systemd settings, boot files, speed results and eligible local Docker volumes.",
+    "interpretation": "The repository and key share the SD card. This cannot recover card loss. Dependencies and caches are excluded. Running containers with local volumes can block a consistent snapshot.",
+    "action": "Check the latest snapshot. Restore into a separate private directory and inspect files before copying anything back.",
+    "command": "sudo /usr/local/sbin/demo-restic snapshots --compact",
+    "dependencies": [
+      "R12"
+    ],
+    "timer": "snapshot",
+    "retention": "Seven daily and four weekly restore points on the Pi"
+  },
+  "I13": {
+    "category": "Network",
+    "title": "Internet speed test",
+    "purpose": "Runs one disposable ARM64 Docker container against Cloudflare, then publishes the latest validated result.",
+    "interpretation": "Best single-stream rates include the local link. A test transfers about 32 MB plus overhead. Opening the dashboard never starts a test.",
+    "action": "Compare several days with gateway latency and Wi-Fi quality. Check for stale timestamps before diagnosing an outage.",
+    "command": "systemctl show demo-speedtest.service -p Result -p ExecMainStatus",
+    "dependencies": [
+      "I9",
+      "H15d",
+      "R19"
+    ],
+    "timer": "speedtest",
+    "retention": "Raw results stay local without automatic expiry. The dashboard shows recent results."
+  },
+  "R1": {
+    "category": "Network",
+    "title": "Headscale DNS fallback",
+    "purpose": "The Pi uses a local hosts entry for the Headscale control name. An independent audit compares public answers and HTTPS health.",
+    "interpretation": "OS lookup can succeed while DNS-only resolution fails. The local override can go stale and does not repair central DNS.",
+    "action": "If the pin audit fails, verify the public address and HTTPS before any change. Keep an existing SSH session open and preserve the sole working link.",
+    "command": "sudo /usr/local/sbin/demo-report",
+    "dependencies": [
+      "R17",
+      "P6"
+    ],
+    "timer": "control-pin",
+    "retention": "Latest audit plus 90 days of lookup observations"
+  },
+  "R10": {
+    "category": "Maintenance",
+    "title": "Docker build cache",
+    "purpose": "Checks reclaimable build cache. Above 1 GiB it can prune eligible layers older than 30 days while retaining a storage floor.",
+    "interpretation": "Initial evidence is a simulation. Cleanup excludes containers, images and volumes. Older layers may need rebuilding.",
+    "action": "Preview reclaimable space. Investigate excessive build churn before changing retention.",
+    "command": "sudo /usr/local/sbin/demo-maintenance docker-cache --dry-run",
+    "dependencies": [
+      "I9"
+    ],
+    "timer": "docker-cache",
+    "retention": "Initial simulation and latest scheduled result"
+  },
+  "R11": {
+    "category": "Maintenance",
+    "title": "APT archive cleanup",
+    "purpose": "Removes obsolete downloaded Debian archives through apt-get autoclean.",
+    "interpretation": "Installed packages and active archives are preserved. A busy package manager can cause the job to skip.",
+    "action": "Preview obsolete downloads after other package tasks finish. Do not break an active package lock.",
+    "command": "sudo /usr/local/sbin/demo-maintenance apt-cache --dry-run",
+    "dependencies": [
+      "P3"
+    ],
+    "timer": "apt-cache",
+    "retention": "Initial simulation and latest scheduled result"
+  },
+  "I3": {
+    "category": "Recovery",
+    "title": "Remote SSH access",
+    "purpose": "From the Mac, run @@pi.hostname@@ to connect as @@pi.user@@ over the tailnet. Use sudo for administration.",
+    "interpretation": "SSH uses approved public keys. Wi-Fi and Ethernet profiles use DHCP. Ethernet can be plugged in later.",
+    "action": "If remote access fails, confirm the Mac and Pi are both online. Use @@pi.hostname@@.local from the same LAN as a fallback.",
+    "command": "systemctl is-active ssh tailscaled",
+    "dependencies": [
+      "P6",
+      "R1"
+    ],
+    "timer": null,
+    "retention": "Current service state"
+  },
+  "P6": {
+    "category": "Network",
+    "title": "Tailscale and Headscale",
+    "purpose": "The Tailscale client joins the private Headscale network for remote access.",
+    "interpretation": "Running means the client is up. This alone does not prove another device can open SSH. Client upgrades are manually pinned.",
+    "action": "Verify a fresh remote login before closing a known working session. Check DNS and the client version if peers can ping but SSH fails.",
+    "command": "tailscale version",
+    "dependencies": [
+      "R1",
+      "H24"
+    ],
+    "timer": null,
+    "retention": "Current installed version"
+  },
+  "H15e": {
+    "category": "Network",
+    "title": "Traefik and private web access",
+    "purpose": "An interface-bound systemd socket accepts tailnet HTTP traffic. Traefik routes requests through a private Docker bridge to nginx and local backends.",
+    "interpretation": "The dashboard and /api/status use a socket-activated backend. /metrics and /speedtest/latest.json require the full MagicDNS hostname.",
+    "action": "Check the edge socket, proxy and Docker separately. An active unit alone does not prove the entire request path works.",
+    "command": "systemctl is-active demo-edge.socket demo-proxy.service demo-ui-backend.socket demo-exporter-backend.socket",
+    "dependencies": [
+      "I9",
+      "P6",
+      "P11",
+      "H15d",
+      "I19"
+    ],
+    "timer": null,
+    "retention": "Current service state"
+  },
+  "H15d": {
+    "category": "Network",
+    "title": "Published speed result",
+    "purpose": "A successful test runs a post-step that atomically publishes only completion time, latency, download and upload.",
+    "interpretation": "The last valid file survives bad input or a failed measurement. Its timestamp may predate today.",
+    "action": "Compare the timestamp with the last timer trigger and inspect the test service result.",
+    "command": "cat /var/lib/demo-published/speedtest/latest.json",
+    "dependencies": [
+      "I13"
+    ],
+    "timer": "speedtest",
+    "retention": "Latest result only"
+  },
+  "I19": {
+    "category": "System",
+    "title": "Read-only dashboard",
+    "purpose": "The dashboard reads bounded local observations on demand. The web process requests a filtered snapshot from a separate data socket.",
+    "interpretation": "The release identifies the installed front end. Chart points are sampled, and refreshing does not run measurements.",
+    "action": "Check the age of each source and the status of its job. Reopen the page when a newer release is available.",
+    "command": "systemctl is-active demo-ui-data.socket demo-ui-backend.socket",
+    "dependencies": [
+      "H15e",
+      "R28"
+    ],
+    "timer": null,
+    "retention": "Short-lived response cache. No extra monitoring database."
+  },
+  "P11": {
+    "category": "System",
+    "title": "Node Exporter",
+    "purpose": "Provides host metrics and reads the Pi health and client textfiles.",
+    "interpretation": "Scrape success alone does not establish that the files are fresh. Compare the observation timestamps.",
+    "action": "Check the exporter and its textfile scrape error if charts and metrics disagree.",
+    "command": "systemctl is-active prometheus-node-exporter.service",
+    "dependencies": [
+      "P4",
+      "H24"
+    ],
+    "timer": null,
+    "retention": "Current exporter values"
+  },
+  "H24": {
+    "category": "Network",
+    "title": "Tailscale client counters",
+    "purpose": "The health service first sums traffic across client paths without retaining peer names, addresses or labels.",
+    "interpretation": "Bytes and packets are cumulative since the client started. Restarting the client can reset them. A stale sample survives a collection failure.",
+    "action": "Check the timestamp before comparing counters. Missing health-message counts are not necessarily zero.",
+    "command": "cat /var/lib/prometheus/node-exporter/tailscaled.prom",
+    "dependencies": [
+      "P6",
+      "P11"
+    ],
+    "timer": "health",
+    "retention": "Latest result only"
+  },
+  "I9": {
+    "category": "Development",
+    "title": "Docker Engine",
+    "purpose": "Runs local Compose workloads including the web proxy, development containers and disposable speed tests.",
+    "interpretation": "The developer account can access the Docker socket, which grants root-equivalent control.",
+    "action": "Check available memory and storage before builds. Avoid restarting Docker while relying on the dashboard.",
+    "command": "docker version",
+    "dependencies": [
+      "P1",
+      "P2"
+    ],
+    "timer": null,
+    "retention": "Installed configuration"
+  },
+  "I10": {
+    "category": "Development",
+    "title": "VS Code Remote SSH",
+    "purpose": "Open @@pi.hostname@@ in Remote SSH and work in @@pi.workspace@@. The python-dev project can also open in a Dev Container.",
+    "interpretation": "VS Code manages its own ARM64 server. Remote SSH works without starting a development container.",
+    "action": "After a client update, reconnect and let the remote server install. Inspect storage before retrying failed installations.",
+    "command": "df -h /",
+    "dependencies": [
+      "I3",
+      "I9",
+      "R26"
+    ],
+    "timer": null,
+    "retention": "Projects remain on the Pi until explicitly removed"
+  },
+  "P8": {
+    "category": "Development",
+    "title": "Python and uv",
+    "purpose": "Use uv and project virtual environments on top of Debian Python. Node and pnpm are separately managed development tools.",
+    "interpretation": "The versions panel reports installed tools. Weekly metadata checks do not install upgrades.",
+    "action": "Use an isolated project environment and test dependency updates before changing a pin.",
+    "command": "uv --version",
+    "dependencies": [
+      "R27"
+    ],
+    "timer": null,
+    "retention": "Pinned installations"
+  },
+  "P1": {
+    "category": "System",
+    "title": "Container memory limits",
+    "purpose": "The kernel memory controller permits Docker to enforce container memory limits.",
+    "interpretation": "Support for limits does not mean every workload sets one.",
+    "action": "Check the memory controller and limit new workloads before increasing concurrency.",
+    "command": "cat /sys/fs/cgroup/cgroup.controllers",
+    "dependencies": [],
+    "timer": null,
+    "retention": "Boot configuration"
+  },
+  "P2": {
+    "category": "System",
+    "title": "Docker log rotation",
+    "purpose": "Uses Docker local logging with bounded rotation for new containers.",
+    "interpretation": "The defaults retain up to three 10 MB files per container. Applications can still write separate data files.",
+    "action": "Check disk headroom and application file growth if space falls.",
+    "command": "docker info --format \"{{.LoggingDriver}}\"",
+    "dependencies": [
+      "R13"
+    ],
+    "timer": null,
+    "retention": "Up to three 10 MB files per container by default"
+  },
+  "P3": {
+    "category": "Maintenance",
+    "title": "Security updates",
+    "purpose": "Debian timers check and install approved Debian security updates without automatic reboots.",
+    "interpretation": "A pending restart may still require a maintenance window. Pinned tools have separate update checks.",
+    "action": "Review reboot evidence and confirm remote recovery before scheduling downtime.",
+    "command": "systemctl list-timers apt-daily.timer apt-daily-upgrade.timer",
+    "dependencies": [
+      "R2",
+      "R27"
+    ],
+    "timer": null,
+    "retention": "System package state"
+  },
+  "P7": {
+    "category": "Recovery",
+    "title": "Watchdog and power",
+    "purpose": "The hardware watchdog can recover a stalled system. Health checks also inspect voltage and thermal throttling.",
+    "interpretation": "A throttle flag can indicate current or prior trouble. The watchdog cannot repair a failed card or power supply.",
+    "action": "Check power and cooling before attributing repeated restarts to software.",
+    "command": "sudo vcgencmd get_throttled",
+    "dependencies": [
+      "R3"
+    ],
+    "timer": null,
+    "retention": "Current state and 90 days of sampled throttle flags"
+  },
+  "R2": {
+    "category": "System",
+    "title": "Reboot request",
+    "purpose": "Checks Debian’s reboot marker and package count.",
+    "interpretation": "No marker does not prove that every update is active.",
+    "action": "Review the request manually. The check never restarts the Pi.",
+    "command": "sudo /usr/local/sbin/demo-report",
+    "dependencies": [
+      "R28"
+    ],
+    "timer": null,
+    "retention": "Live marker"
+  },
+  "R3": {
+    "category": "System",
+    "title": "Reboot history",
+    "purpose": "Records boot changes and evidence of orderly shutdown.",
+    "interpretation": "Missing shutdown evidence means the cause is unknown.",
+    "action": "Compare the time with power warnings and observation gaps.",
+    "command": "sudo /usr/local/sbin/demo-report events",
+    "dependencies": [
+      "R28"
+    ],
+    "timer": null,
+    "retention": "365 days plus latest boot"
+  },
+  "R4": {
+    "category": "System",
+    "title": "Failed services",
+    "purpose": "Records transitions into and out of a failed service state.",
+    "interpretation": "Repeated failed samples count as one incident. A gap leaves recovery uncertain.",
+    "action": "Use the failed service name to inspect systemd status.",
+    "command": "sudo /usr/local/sbin/demo-report events",
+    "dependencies": [
+      "R28"
+    ],
+    "timer": "health",
+    "retention": "90 days of closed failures"
+  },
+  "R5": {
+    "category": "System",
+    "title": "Boot duration",
+    "purpose": "Records systemd startup time for each observed boot.",
+    "interpretation": "An unfinished startup is unavailable rather than instantaneous.",
+    "action": "Compare slow starts with recent package and workload changes.",
+    "command": "sudo /usr/local/sbin/demo-report events",
+    "dependencies": [
+      "R28"
+    ],
+    "timer": null,
+    "retention": "365 days plus latest boot"
+  },
+  "R6": {
+    "category": "System",
+    "title": "Configuration drift",
+    "purpose": "Compares selected deployed helpers and unit files with fingerprints from the approved checkout.",
+    "interpretation": "A difference may indicate a manual edit or a deployment awaiting a manifest refresh.",
+    "action": "Compare the deployed revision with the controller before reconciling it.",
+    "command": "sudo /usr/local/sbin/demo-report",
+    "dependencies": [
+      "R28"
+    ],
+    "timer": "reliability",
+    "retention": "90 days of daily records"
+  },
+  "R7": {
+    "category": "System",
+    "title": "SD writes",
+    "purpose": "Sums recorded SD write counter changes over the last day.",
+    "interpretation": "A pass needs 90% coverage. Gaps and reboots limit coverage. This cannot predict card life.",
+    "action": "Check busy containers, build caches and logs when the daily budget is exceeded.",
+    "command": "sudo /usr/local/sbin/demo-report",
+    "dependencies": [
+      "R28"
+    ],
+    "timer": "history",
+    "retention": "90 days of daily records"
+  },
+  "R8": {
+    "category": "System",
+    "title": "Free-space forecast",
+    "purpose": "Estimates days until free space reaches 8 GiB.",
+    "interpretation": "Needs three daily points spanning at least 1.9 days. A projection within 14 days warrants review.",
+    "action": "Check large files and snapshot sizes. Verify backups before removing anything.",
+    "command": "df -h /",
+    "dependencies": [
+      "R28"
+    ],
+    "timer": "reliability",
+    "retention": "90 days of daily records"
+  },
+  "R9": {
+    "category": "System",
+    "title": "Journal limits",
+    "purpose": "Checks configured journal caps for runtime and persistent storage.",
+    "interpretation": "The settings allow 32 MiB in runtime storage and 128 MiB on disk. Configured caps do not prove current usage.",
+    "action": "Check the actual journal size before investigating excess writes.",
+    "command": "journalctl --disk-usage",
+    "dependencies": [
+      "R28"
+    ],
+    "timer": "reliability",
+    "retention": "90 days of daily records"
+  },
+  "R13": {
+    "category": "System",
+    "title": "Large file growth",
+    "purpose": "Compares sizes in selected log, package cache, history and container directories.",
+    "interpretation": "A new or growing file at the 64 MiB threshold warrants review. Only metadata is stored.",
+    "action": "Check application write patterns before changing retention.",
+    "command": "sudo /usr/local/sbin/demo-report",
+    "dependencies": [
+      "R28"
+    ],
+    "timer": "reliability",
+    "retention": "90 days of daily records"
+  },
+  "R14": {
+    "category": "System",
+    "title": "Free inodes",
+    "purpose": "Checks how many filesystem entries can still be created.",
+    "interpretation": "Below 10% free can prevent writes even with ample free bytes.",
+    "action": "Look for large collections of small files and caches.",
+    "command": "df -i /",
+    "dependencies": [
+      "R28"
+    ],
+    "timer": "reliability",
+    "retention": "90 days of daily records"
+  },
+  "R15/R16": {
+    "category": "Network",
+    "title": "Packet loss and outage clues",
+    "purpose": "Compares gateway and public probes with general DNS over the last day.",
+    "interpretation": "Gateway failures suggest local trouble. Public-only loss can be upstream. Control-host DNS has its own check.",
+    "action": "Compare actual lost replies, link events and DNS before blaming the provider.",
+    "command": "sudo /usr/local/sbin/demo-history summary --hours 24",
+    "dependencies": [
+      "N2"
+    ],
+    "timer": "history",
+    "retention": "90 days of samples and 365 days of closed events"
+  },
+  "R17": {
+    "category": "Network",
+    "title": "Resolver diagnostics",
+    "purpose": "Times general name resolution, the Headscale system lookup and DNS-only resolution.",
+    "interpretation": "Retry time is included. A working system lookup alongside a failed DNS-only lookup can mean the local override is in use.",
+    "action": "Check the fallback audit before changing any resolver settings.",
+    "command": "sudo /usr/local/sbin/demo-history summary --hours 24",
+    "dependencies": [
+      "N2"
+    ],
+    "timer": "history",
+    "retention": "90 days of samples and 365 days of closed events"
+  },
+  "R18": {
+    "category": "Network",
+    "title": "Latency distribution",
+    "purpose": "Calculates response-time percentiles for gateway and public probes separately.",
+    "interpretation": "The median describes typical replies. The 95th and 99th percentiles reveal slower replies. Lost packets are counted separately.",
+    "action": "Use the reply count to judge a spike before comparing periods.",
+    "command": "sudo /usr/local/sbin/demo-history summary --hours 24",
+    "dependencies": [
+      "N2"
+    ],
+    "timer": "history",
+    "retention": "90 days of samples and 365 days of closed events"
+  },
+  "R20": {
+    "category": "Network",
+    "title": "Ethernet link changes",
+    "purpose": "Observes wired carrier state without changing connection profiles.",
+    "interpretation": "Link up means a physical connection. It does not prove internet access.",
+    "action": "Compare carrier events with the selected route and gateway replies.",
+    "command": "sudo /usr/local/sbin/demo-history events --limit 20",
+    "dependencies": [
+      "N2"
+    ],
+    "timer": "history",
+    "retention": "90 days of samples and 365 days of closed events"
+  },
+  "R21": {
+    "category": "Network",
+    "title": "Default route changes",
+    "purpose": "Tracks changes to the Pi’s selected interface and route.",
+    "interpretation": "A cable connection can shift traffic without changing the tailnet identity.",
+    "action": "Check route changes around a gap before diagnosing an outage.",
+    "command": "sudo /usr/local/sbin/demo-history events --limit 20",
+    "dependencies": [
+      "N2"
+    ],
+    "timer": "history",
+    "retention": "90 days of samples and 365 days of closed events"
+  },
+  "R22": {
+    "category": "Network",
+    "title": "Congestion clues",
+    "purpose": "Compares gateway delay with the Pi’s traffic and Wi-Fi retry discards.",
+    "interpretation": "Correlation is not proof of congestion. Other household devices are not measured.",
+    "action": "Compare busy and quiet periods with the same interface.",
+    "command": "sudo /usr/local/sbin/demo-history summary --hours 24",
+    "dependencies": [
+      "N2"
+    ],
+    "timer": "history",
+    "retention": "90 days of samples and 365 days of closed events"
+  },
+  "R19": {
+    "category": "Network",
+    "title": "Speed baseline",
+    "purpose": "Compares the latest pair of daily tests against earlier daily medians.",
+    "interpretation": "Needs seven baseline days and two consecutive comparison days. Several tests on one day still count as one day.",
+    "action": "Wait for normal tests to accumulate. Compare sustained changes with route and loss history.",
+    "command": "sudo /usr/local/sbin/demo-history summary --hours 24",
+    "dependencies": [
+      "I13",
+      "R15/R16"
+    ],
+    "timer": "speedtest",
+    "retention": "Up to 34 recent UTC days for comparison"
+  },
+  "R12": {
+    "category": "Recovery",
+    "title": "Restore verification",
+    "purpose": "Checks stored Restic data and restores the latest snapshot into a private temporary directory.",
+    "interpretation": "A successful check demonstrates local readability. It does not protect against losing the Pi.",
+    "action": "Check for a fresh backup and adequate free space if verification is skipped or fails.",
+    "command": "sudo /usr/local/sbin/demo-maintenance report",
+    "dependencies": [
+      "P5"
+    ],
+    "timer": "maintenance",
+    "retention": "Latest result only. The daily maintenance job runs this check when due weekly."
+  },
+  "R25": {
+    "category": "Maintenance",
+    "title": "Container image updates",
+    "purpose": "Compares approved public image pins with upstream metadata.",
+    "interpretation": "A changed digest can warrant review. The check does not pull or deploy anything.",
+    "action": "Review the upstream change and test a new pin before deployment.",
+    "command": "sudo /usr/local/sbin/demo-maintenance report",
+    "dependencies": [
+      "R23"
+    ],
+    "timer": "maintenance",
+    "retention": "Latest result only. The daily maintenance job runs this check when due weekly."
+  },
+  "R26": {
+    "category": "Maintenance",
+    "title": "VS Code storage",
+    "purpose": "Counts older inactive server builds and downloaded archives.",
+    "interpretation": "This inventory never removes files. An inactive build may still be needed after reconnecting.",
+    "action": "Confirm the editor reconnects before considering manual removal.",
+    "command": "sudo /usr/local/sbin/demo-maintenance report",
+    "dependencies": [
+      "R23"
+    ],
+    "timer": "maintenance",
+    "retention": "Latest result only. The daily maintenance job runs this check when due weekly."
+  },
+  "R27": {
+    "category": "Maintenance",
+    "title": "Toolchain updates",
+    "purpose": "Checks public release metadata for Node LTS, pnpm and uv.",
+    "interpretation": "The Node comparison stays within the installed major version. Projects and private packages are excluded.",
+    "action": "Check release notes and compatibility before updating the managed pins.",
+    "command": "sudo /usr/local/sbin/demo-maintenance report",
+    "dependencies": [
+      "R23"
+    ],
+    "timer": "maintenance",
+    "retention": "Latest result only. The daily maintenance job runs this check when due weekly."
+  },
+  "S01": {
+    "category": "Recovery",
+    "title": "Snapshot and restore lock",
+    "purpose": "Serializes snapshots, restore checks and direct project Restic commands on the Pi.",
+    "interpretation": "A contending job waits up to ten seconds. A busy snapshot defers with exit 75. A busy restore check is marked skipped.",
+    "action": "Let the active job finish. Check the next scheduled run. Use the project wrapper for manual recovery.",
+    "retention": "Held for one recovery operation. Existing snapshot retention still applies.",
+    "command": "systemctl status demo-snapshot.service demo-maintenance.service",
+    "dependencies": [
+      "P5",
+      "R12"
+    ],
+    "timer": null
+  },
+  "S02": {
+    "category": "Recovery",
+    "title": "Dashboard rollback",
+    "purpose": "Keeps the previous verified dashboard assets and data collector together.",
+    "interpretation": "A failed upgrade can fall back to the previous pair. This protects the dashboard only.",
+    "action": "Inspect release status before a manual rollback. Check the loaded version and live status again after recovery.",
+    "retention": "One previous verified pair until replaced.",
+    "command": "sudo /usr/local/sbin/demo-release status",
+    "dependencies": [
+      "I19",
+      "F02"
+    ],
+    "timer": null
+  },
+  "F01": {
+    "category": "System",
+    "title": "Changes since your last visit",
+    "purpose": "Shows events, recoveries, deployment records and the latest successful completion per job after your previous visit.",
+    "interpretation": "The cutoff stays fixed through automatic refreshes and reloads. A new visit or 15 minutes in a hidden tab starts a fresh comparison.",
+    "action": "Use Activity for all records. A missing interval can hide changes. Browser storage is specific to this URL.",
+    "retention": "Only timestamps are saved in browser storage. Clearing site data resets comparisons.",
+    "command": "sudo /usr/local/sbin/demo-history events --limit 20",
+    "dependencies": [
+      "N2",
+      "F02",
+      "F03"
+    ],
+    "timer": null
+  },
+  "F02": {
+    "category": "Maintenance",
+    "title": "Deployment history",
+    "purpose": "Shows the time, short version, scope and related work for recorded successful deployments.",
+    "interpretation": "The timeline covers tracked changes only. Changes close to an interruption may be unrelated.",
+    "action": "Compare nearby entries in Activity with the incident window before planning a rollback.",
+    "retention": "Up to 40 recent records on the dashboard.",
+    "command": "sudo /usr/local/sbin/demo-release history",
+    "dependencies": [
+      "S02",
+      "F03"
+    ],
+    "timer": null
+  },
+  "F03": {
+    "category": "Network",
+    "title": "Incident replay",
+    "purpose": "Aligns gateway, internet, control DNS, CPU and memory readings around an event start.",
+    "interpretation": "Replay covers 15 minutes either side of recent starts. A missing slot is unknown. Missing ping replies alone cannot identify a cause.",
+    "action": "Open Activity → Events, choose Replay and use the slider or arrow keys to compare minutes.",
+    "retention": "Uses the existing 90-day reading history. The snapshot includes up to ten recent event windows.",
+    "command": "sudo /usr/local/sbin/demo-history events --limit 40",
+    "dependencies": [
+      "N2",
+      "R15/R16",
+      "F02"
+    ],
+    "timer": null
+  },
+  "S06": {
+    "category": "Maintenance",
+    "title": "Timer completion history",
+    "purpose": "Compares observed runs with deadlines, allowing configured jitter and delayed catch-up.",
+    "interpretation": "Maintenance → Timers distinguishes late and missed runs, even after recovery. Triggers alone cannot prove success. Missing journal evidence can leave a run unknown.",
+    "action": "Check the last success, expected time and recent exceptions before investigating an affected job.",
+    "retention": "Up to 120 exceptions over 30 days. Observer data older than 15 minutes is stale.",
+    "command": "sudo cat /var/lib/demo-telemetry/timers.json",
+    "dependencies": [
+      "P4",
+      "R4"
+    ],
+    "timer": "health"
+  },
+  "F09": {
+    "category": "Network",
+    "title": "Long-range charts",
+    "purpose": "Groups existing minute samples into one-, four- and eight-hour means for 7, 30 and 90 days respectively.",
+    "interpretation": "Only completed hours count. Empty or interrupted intervals break lines. Coverage reflects sample counts, not successful probes for every metric.",
+    "action": "Check the latest completed hour and available samples. Allow time for earlier weeks to load.",
+    "retention": "Up to 90 days cached. Updated hourly via the health hook. Over two hours old is stale.",
+    "command": "systemctl status demo-trends.service --no-pager",
+    "dependencies": [
+      "N2",
+      "R18"
+    ],
+    "timer": "health"
+  },
+  "F13": {
+    "category": "System",
+    "title": "Storage breakdown",
+    "purpose": "Surveys allocated root storage once per local day. See System → Storage.",
+    "interpretation": "Snapshots, dashboard releases, local history and APT archives and indexes are grouped separately. Other includes Docker and installed packages. The separate Docker estimate overlaps Other.",
+    "action": "Review growth before considering cleanup. Missing size estimates are unknown.",
+    "retention": "Latest survey only. Over 36 hours old is stale.",
+    "command": "sudo cat /var/lib/demo-telemetry/storage.json",
+    "dependencies": [
+      "R8",
+      "R13"
+    ],
+    "timer": "health"
+  },
+  "F15": {
+    "category": "Recovery",
+    "title": "Diagnostic summary",
+    "purpose": "Builds a redacted support summary locally from the loaded dashboard. Open Diagnostic summary on Overview or Maintenance.",
+    "interpretation": "Only predefined check labels, UTC times, measured status, probe loss and numeric tool versions are included. Copying is optional.",
+    "action": "Review the preview before sharing. If automatic copying is unavailable, select the text and use your device’s copy command. The local terminal report is more detailed and should stay private.",
+    "retention": "No dashboard storage. Clipboard history is managed by your device.",
+    "command": "sudo /usr/local/sbin/demo-report",
+    "dependencies": [
+      "R28",
+      "S06"
+    ],
+    "timer": null
+  },
+  "S03": {
+    "category": "System",
+    "title": "Storage write protection",
+    "purpose": "Checks the operating system root mount and SD read-only flags independently of the historical database.",
+    "interpretation": "Either read-only flag requires attention. Writable flags cannot prove that an actual write would succeed. No write test is performed.",
+    "action": "Preserve access and inspect the last observation. Avoid starting updates or forcing writes on a damaged card.",
+    "retention": "Latest minute observation in volatile memory. Missing after reboot until collected.",
+    "command": "sudo cat /run/demo-resilience/status.json",
+    "dependencies": [
+      "P4"
+    ],
+    "timer": "history"
+  },
+  "S05": {
+    "category": "System",
+    "title": "Clock confidence",
+    "purpose": "Compares elapsed and wall time every minute and checks synchronisation every five minutes.",
+    "interpretation": "A jump of 30 seconds or more marks timestamps in the affected interval unreliable. A previously detected jump can remain visible after recovery.",
+    "action": "Check the reported interval before interpreting events or expiry predictions. Verify clock synchronisation before trusting new comparisons.",
+    "retention": "Most recent jump for 24 elapsed hours in this boot. No clock changes.",
+    "command": "sudo cat /run/demo-resilience/status.json",
+    "dependencies": [
+      "P4"
+    ],
+    "timer": "history"
+  },
+  "S09": {
+    "category": "System",
+    "title": "Security update delivery",
+    "purpose": "Checks local security indexes and successful APT update and upgrade cycles hourly.",
+    "interpretation": "An active timer alone does not establish successful delivery. Evidence older than 36 hours or expired indexes are stale. A successful cycle can install nothing.",
+    "action": "Check the last successful refresh and upgrade cycle. Review failures before scheduling manual work.",
+    "retention": "Latest evidence in volatile memory with a previous failed cycle visible for up to 24 hours after recovery.",
+    "command": "sudo cat /run/demo-resilience/status.json",
+    "dependencies": [
+      "P3"
+    ],
+    "timer": "history"
+  },
+  "S04": {
+    "category": "System",
+    "title": "History integrity",
+    "purpose": "Checks local monitoring databases weekly with SQLite quick checks. Incomplete or failed results retry daily.",
+    "interpretation": "Busy or unknown means integrity could not be confirmed. A failure identifies the affected database.",
+    "action": "Preserve the affected files before any repair. Check storage mode and power first.",
+    "retention": "Latest local integrity result. No automatic repair.",
+    "command": "sudo cat /var/lib/demo-ops/integrity.json",
+    "dependencies": [
+      "P4"
+    ],
+    "timer": "health"
+  },
+  "S10": {
+    "category": "System",
+    "title": "Space reserve",
+    "purpose": "Defers optional speed tests, trends and restore checks when free space is at or below 8 GiB or 10% of capacity, whichever is larger.",
+    "interpretation": "The space decision and each job decision are separate. An earlier deferral can remain visible after space recovers.",
+    "action": "Review System → Storage. Preserve backups and wait for the next scheduled attempt after recovery.",
+    "retention": "Latest space and job decisions in memory until reboot.",
+    "command": "sudo cat /run/demo-ops/space.json",
+    "dependencies": [
+      "P4"
+    ],
+    "timer": "health"
+  },
+  "S11": {
+    "category": "System",
+    "title": "Low voltage incidents",
+    "purpose": "Uses minute observations to count low-voltage episodes across boots.",
+    "interpretation": "An active flag or at least two incidents in 24 hours deserve review. A latched flag alone cannot tell how many times voltage dropped.",
+    "action": "Inspect the power supply and cable. Check for gaps before trusting a quiet period.",
+    "retention": "Cumulative counts and boot totals since tracking began, plus a rolling day of incidents.",
+    "command": "sudo cat /var/lib/demo-ops/voltage.json",
+    "dependencies": [
+      "N2"
+    ],
+    "timer": "health"
+  },
+  "F05": {
+    "category": "System",
+    "title": "Failure impact",
+    "purpose": "Groups related symptoms into possible consequences on Overview and in Maintenance.",
+    "interpretation": "These are dependency hints. A failed prerequisite does not prove each dependent feature is down.",
+    "action": "Inspect the highlighted upstream check first. Confirm recovery in the individual checks.",
+    "retention": "Calculated in this browser from the current snapshot.",
+    "command": "systemctl --failed --no-pager",
+    "dependencies": [
+      "P4"
+    ],
+    "timer": null
+  },
+  "F08": {
+    "category": "System",
+    "title": "Compare periods",
+    "purpose": "Compares complete windows ending on the hour with matching periods earlier.",
+    "interpretation": "Change requires 80% of expected samples for each window and metric. Loss compares lost packets as a fraction of packets sent. Timing is elapsed, even across clock changes.",
+    "action": "Use the shortest window after installation. Check clock confidence and coverage before interpreting changes.",
+    "retention": "Latest comparison from the hourly summary. No browser history retained.",
+    "command": "systemctl status demo-trends.service --no-pager",
+    "dependencies": [
+      "F09"
+    ],
+    "timer": "health"
+  },
+  "F12": {
+    "category": "System",
+    "title": "Workload trends",
+    "purpose": "Separates CPU and memory for the reverse proxy and static server.",
+    "interpretation": "CPU uses one core as 100%. Memory is a percentage of each container limit. Hourly means exclude missing samples.",
+    "action": "Use System → Workloads to compare activity. Check Docker and the container schedule for gaps.",
+    "retention": "30 days on the Pi. Charts show one day of quarter-hour readings or one week of hourly means. Older unlabelled samples are excluded.",
+    "command": "systemctl status demo-containers.service --no-pager",
+    "dependencies": [
+      "R24"
+    ],
+    "timer": "containers"
+  },
+  "O03": {
+    "category": "System",
+    "title": "Dashboard appearance",
+    "purpose": "Select the monitor, sun, moon or contrast control next to Refresh to change the colours on this browser.",
+    "interpretation": "System follows the device preference. Day and Night lock a palette. High contrast uses bright labels and boundaries on black. The choice applies to charts and dialogs too.",
+    "action": "Pick System to follow your device again. If the choice resets, check whether browser storage is available. The terminal command checks the dashboard socket only.",
+    "retention": "One colour preference per browser origin. Nothing is sent to the Pi.",
+    "command": "systemctl status demo-ui-backend.socket --no-pager",
+    "dependencies": [
+      "I19"
+    ],
+    "timer": null
+  },
+  "O10": {
+    "category": "System",
+    "title": "Collector capacity benchmark",
+    "purpose": "Checks the dashboard collector against synthetic full-retention data and maximum supported file counts on demand.",
+    "interpretation": "The local check compares runtime, peak memory and response size against 8 seconds, 128 MiB and 512 KiB. This is a capacity test, not a live service measurement.",
+    "action": "Review benchmark results before expanding retention. The command below inspects service limits only. It does not start a benchmark.",
+    "retention": "Temporary synthetic inputs are discarded after the run. No dashboard action or scheduled job.",
+    "command": "systemctl show demo-ui-data@sample.service -p RuntimeMaxUSec -p MemoryMax",
+    "dependencies": [
+      "I19"
+    ],
+    "timer": null
+  },
+  "D07": {
+    "category": "Network",
+    "title": "Broadband report",
+    "purpose": "Open Network → Broadband report to print or save a 7-day or 30-day summary.",
+    "interpretation": "Packet tests use complete UTC hours. Daily speed results include today so far. No reply to a test is not proof of an outage. Gaps can reflect the monitor itself.",
+    "action": "Review the report before sharing and disable browser print headers and footers to exclude the page address. The command checks the local summary service.",
+    "retention": "Uses existing hourly totals, up to 30 test dates and recent event examples. Saved files are yours to manage.",
+    "command": "systemctl status demo-trends.service --no-pager",
+    "dependencies": [
+      "F09",
+      "I13"
+    ],
+    "timer": null
+  },
+  "D09": {
+    "category": "Network",
+    "title": "Help at home",
+    "purpose": "When someone texts about the internet, open Overview → Help at home. Only you need the dashboard.",
+    "interpretation": "Now uses a check at most three minutes old. The other choices look for a reading within four minutes of the requested time. This cannot diagnose someone else’s device.",
+    "action": "Choose a time, read the result and adapt the suggested question. Nothing is sent. The command checks the history timer only.",
+    "retention": "No message history. Edits survive status refreshes in this view only. Leaving clears your reply.",
+    "command": "systemctl status demo-history.timer --no-pager",
+    "dependencies": [
+      "N2"
+    ],
+    "timer": null
+  },
+  "R15a": {
+    "category": "Maintenance",
+    "title": "Review findings",
+    "purpose": "Edit a review from Overview or Maintenance. Select findings in Maintenance to apply a state to several at once. Undo reverses the last saved change in this tab.",
+    "interpretation": "Open, Investigating, Deferred and Resolved describe your review. Active or uncertain evidence stays in attention. An isolated recovered packet miss can move to Reviewed for the rest of its 24-hour measurement window. New exceptions reopen.",
+    "action": "Review the measurement before marking it. Clear a comment and save to delete it. Use the Pi command to check the original report. Never put secrets in comments.",
+    "retention": "Up to 96 local records with one editable note of 500 characters each. Data stays in this browser for this address. IP and MagicDNS have separate storage. Clearing site storage removes reviews.",
+    "command": "sudo /usr/local/sbin/demo-report",
+    "dependencies": [
+      "R15/R16",
+      "R28"
+    ],
+    "timer": null
+  }
+}

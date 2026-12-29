@@ -1,0 +1,6 @@
+---
+- name: Serialize Pi recovery without triggering any backup or restore
+  hosts: demo-pi
+  become: true
+  roles:
+    - role: pi_recovery_lock

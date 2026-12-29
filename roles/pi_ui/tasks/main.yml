@@ -1,0 +1,166 @@
+---
+- name: Confirm target, tailnet address and validated build
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == pi_target.hostname
+      - ansible_facts.hostname == pi_target.hostname
+      - ansible_facts.tailscale0.ipv4.address == pi_target.tailnet_ipv4
+      - pi_target | pi_validate_target
+      - ui_release is match('^[a-f0-9]{64}$')
+
+- name: Create a dedicated dashboard group
+  ansible.builtin.group:
+    name: demo-ui
+    system: true
+
+- name: Keep the HTTP server separate from the Pi administrator
+  ansible.builtin.user:
+    name: demo-ui
+    group: demo-ui
+    system: true
+    shell: /usr/sbin/nologin
+    home: /nonexistent
+    create_home: false
+
+- name: Create an immutable release directory
+  ansible.builtin.file:
+    path: "/var/www/demo-ui/{{ ui_release }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Stage only the validated production bundle
+  ansible.builtin.copy:
+    src: "{{ pi_ui_dist_src }}/"
+    dest: "/var/www/demo-ui/{{ ui_release }}/"
+    owner: root
+    group: root
+    directory_mode: '0755'
+    mode: '0644'
+
+- name: Keep deployment state and collector backups private
+  ansible.builtin.file:
+    path: /var/lib/demo-release
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Stage the candidate collector separately from the live program
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item.src, rstrip=false) | pi_render(pi_target) }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+    validate: /usr/bin/python3 -I -m ast %s
+  loop:
+    - {src: demo-ui-data, dest: /var/lib/demo-release/candidate, mode: '0600'}
+    - {src: demo-release, dest: /usr/local/sbin/demo-release, mode: '0700'}
+    - {src: demo-ui, dest: /usr/local/sbin/demo-ui, mode: '0755'}
+  register: ui_programs
+
+- name: Install the deployment scope allowlist
+  ansible.builtin.copy:
+    src: deploy-scopes.json
+    dest: /var/lib/demo-release/scopes.json
+    owner: root
+    group: root
+    mode: '0600'
+    validate: /usr/bin/python3 -m json.tool %s
+
+- name: Install socket activation and sandbox units
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | pi_render(pi_target) }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - demo-ui-data.socket
+    - demo-ui-data@.service
+    - demo-ui.socket
+    - demo-ui.service
+    - demo-release-recover.service
+  register: ui_units
+
+- name: Check installed services and sockets
+  ansible.builtin.command: systemd-analyze verify demo-ui-data.socket demo-ui-data@.service demo-ui.socket demo-ui.service demo-release-recover.service
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Reload dashboard unit definitions
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: ui_units.changed
+
+- name: Restore interrupted transactions before dashboard workers start at boot
+  ansible.builtin.systemd_service:
+    name: demo-release-recover.service
+    enabled: true
+
+- name: Determine whether the proxy owns the external listener
+  ansible.builtin.command: systemctl is-enabled demo-edge.socket
+  register: ui_edge
+  changed_when: false
+  check_mode: false
+  failed_when: ui_edge.stdout not in ['enabled', 'disabled', 'not-found']
+
+- name: Select the active dashboard transport
+  ansible.builtin.set_fact:
+    ui_transport: "{{ 'demo-ui-backend' if ui_edge.stdout == 'enabled' else 'demo-ui' }}"
+
+- name: Let changed HTTP code reload on demand
+  ansible.builtin.systemd_service:
+    name: "{{ ui_transport }}.service"
+    state: stopped
+  when: ui_programs.results[2].changed
+
+- name: Enable the data socket and active dashboard transport
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: [demo-ui-data.socket, "{{ ui_transport }}.socket"]
+
+- name: Preserve the last verified release and check the candidate locally
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/demo-release
+      - begin
+      - "{{ ui_release }}"
+      - "{{ hostvars['localhost'].ui_revision.stdout }}"
+  register: ui_transaction
+  changed_when: ui_transaction.stdout == 'pending'
+  timeout: 100
+
+- name: Validate the newly staged pair from the controller
+  when: ui_transaction.stdout == 'pending'
+  block:
+    - name: Confirm the actual tailnet dashboard status before accepting the release
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      ansible.builtin.uri:
+        url: "http://{{ pi_target.tailnet_ipv4 }}/api/status"
+        use_proxy: false
+        follow_redirects: none
+        timeout: 12
+      register: ui_remote
+      no_log: true
+      failed_when: >-
+        ui_remote.status != 200 or ui_remote.json.release != ui_release or
+        ui_remote.json.errors | length > 0 or not ui_remote.json.report or not ui_remote.json.timers
+
+    - name: Confirm the pair and record the successful UI change once
+      ansible.builtin.command: /usr/local/sbin/demo-release confirm
+      changed_when: true
+  rescue:
+    - name: Return to the verified pair immediately if the controller check fails
+      ansible.builtin.command: /usr/local/sbin/demo-release abort
+      changed_when: true
+    - name: Report the unsuccessful dashboard upgrade
+      ansible.builtin.fail:
+        msg: Check the Pi release status and previous dashboard before retrying.

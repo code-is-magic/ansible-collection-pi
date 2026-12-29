@@ -1,0 +1,5 @@
+---
+pi_tailscale_stage: "/opt/tailscale-{{ pi_tailscale_version }}"
+pi_tailscale_binaries:
+  - {name: tailscale, path: /usr/bin/tailscale}
+  - {name: tailscaled, path: /usr/sbin/tailscaled}

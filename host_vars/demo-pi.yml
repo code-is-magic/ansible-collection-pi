@@ -1,0 +1,25 @@
+---
+# Offline display and render examples. Read docs/operator.md before enabling deployment.
+ansible_user: '{{ pi_target.user }}'
+ansible_python_interpreter: /usr/bin/python3
+ansible_ssh_common_args: -o StrictHostKeyChecking=yes -o BatchMode=yes
+pi_target:
+  hostname: fixture-pi
+  architecture: aarch64
+  release: trixie
+  user: fixture
+  workspace: /home/fixture/projects
+  tailnet_ipv4: 100.91.8.9
+  magic_dns: fixture-pi.mesh.example.org
+  control_hostname: controller.example.org
+  control_ipv4: 203.0.113.24
+  control_port: 8443
+  bridge_subnet: 10.187.43.0/29
+  bridge_gateway: 10.187.43.1
+  bridge_proxy: 10.187.43.2
+  bridge_files: 10.187.43.3
+  timezone: Etc/UTC
+pi_tailscale_version: 1.104.4
+pi_tailscale_sha256: a1c249ce6bdebef62e1ae3b997595555bce2ae4709bf95a718e9ca7a129dad7e
+ansible_host: '{{ inventory_hostname if pi_target_enabled | default(false) and pi_target.hostname == inventory_hostname else ''offline.invalid'' }}'
+ansible_connection: '{{ ''ssh'' if pi_target_enabled | default(false) and pi_target.hostname == inventory_hostname else ''profile_required'' }}'

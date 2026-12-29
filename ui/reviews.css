@@ -1,0 +1,33 @@
+.review-dialog label,.review-panel label {display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600}
+.review-dialog label:has(textarea) {display:grid;margin-top:14px}
+.review-dialog textarea {height:116px}
+.review-panel select,.review-dialog select {border:1px solid var(--field);border-radius:9px;background:var(--panel);color:var(--ink);font:inherit;padding:8px;min-height:42px}
+.review-panel button,.review-edit,.review-feedback button,.review-dialog #review-clear,.review-dialog #review-cancel {color:var(--green);background:var(--soft);font-weight:650;padding:8px 12px;border-radius:9px;min-height:40px;font-size:14px}
+.review-controls,.review-feedback {display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:10px 0}
+.review-feedback,.review-warning {padding:10px 14px;background:var(--active);color:var(--ink);font-size:14px;border-radius:10px;justify-content:space-between}
+.review-warning,.review-dialog [role=alert]:not(:empty) {background:var(--warn-bg);color:var(--warn);padding:10px;margin-bottom:10px}
+.review-panel .note {margin:4px 0 14px;line-height:1.6}
+.review-panel .note a {color:var(--green);text-decoration:underline}
+.review-panel #bulk-save {background:var(--green);color:var(--on-green)}
+.review-panel #bulk-save:disabled {background:var(--soft);color:var(--sub);cursor:default}
+.review-controls label {margin-right:auto;min-height:42px}
+.review-check {padding:9px;cursor:pointer;align-self:start}
+.review-check input,.review-controls input {accent-color:var(--green);width:19px;height:19px;margin:0}
+.review-entry {display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:13px}
+.review-entry .comment {white-space:pre-wrap;max-width:55ch;overflow-wrap:anywhere}
+.review-controls,.review-entry,.review-check {font-variant-numeric:tabular-nums}
+.review-row>span {flex:1;min-width:0}
+.review-row .badge {align-self:start}
+@media(max-width:600px){
+  .review-controls {gap:6px}
+  .review-controls label {width:100%}
+  .review-controls select,.review-controls button {font-size:13px;padding:6px}
+  .review-controls #bulk-save {flex:1}
+  .report .review-row {display:grid;grid-template-columns:28px 1fr;align-items:start}
+  .review-check {padding:3px}
+  .review-row .badge {grid-column:2;grid-row:1}
+  .review-row>span {grid-column:2;grid-row:2}
+  .review-dialog>div {gap:6px}
+}
+@media print {.review-panel,.review-feedback,.review-entry,.review-dialog,.review-check {display:none!important}}
+.review-panel details {margin:12px 0}

@@ -1,0 +1,515 @@
+#!/usr/bin/python3
+"""Local Pi observations. All timestamps are UTC Unix seconds."""
+import argparse
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from ipaddress import IPv4Address
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import stat
+from statistics import median
+import subprocess
+import sys
+import time
+
+DATABASE = Path("/var/lib/demo-history/history.sqlite3")
+DAY = 86400
+SPEED_DIR = Path("/var/lib/demo-speedtest/results")
+
+
+@dataclass(frozen=True)
+class Reading:
+    ts: int
+    boot: str
+    interface: str
+    gateway_ms: float | None
+    internet_ms: float | None
+    dns: bool
+    tailscale: bool
+    temperature_c: float
+    throttle_flags: int
+    cpu_ticks: int
+    idle_ticks: int
+    available_kib: int
+    swap_used_kib: int
+    free_bytes: int
+    sd_written_bytes: int
+    storage_errors: int
+    wlan_rx: int
+    wlan_tx: int
+    eth_rx: int
+    eth_tx: int
+    wifi_discards: int | None
+    # Absent in older rows. Never infer packet counts or timings for those rows.
+    gateway_probes: tuple[float | None, ...] = ()
+    internet_probes: tuple[float | None, ...] = ()
+    fallback_probes: tuple[float | None, ...] = ()
+    dns_ms: float | None = None
+    dns_status: str | None = None
+    headscale_dns_status: str | None = None
+    headscale_dns: bool | None = None
+    headscale_dns_ms: float | None = None
+    eth_carrier: bool | None = None
+    route_metric: int | None = None
+    route_changed: bool = False
+    headscale_resolver_status: str | None = None
+    headscale_resolver_ms: float | None = None
+    headscale_hosts_override: bool | None = None
+
+
+def run(*args, expected=(0,), unavailable=None):
+    result = subprocess.run(args, capture_output=True, text=True, timeout=4,
+                            env={**os.environ, "LC_ALL": "C"})
+    if result.returncode == unavailable:
+        return None
+    if result.returncode not in expected:
+        raise RuntimeError(f"{args[0]} exited {result.returncode}")
+    return result.stdout if result.returncode == 0 else ""
+
+
+@dataclass(frozen=True)
+class Route:
+    interface: str
+    gateway: str | None
+    metric: int | None
+
+
+def default_route():
+    routes = json.loads(run("ip", "-j", "-4", "route", "show", "default"))
+    if not isinstance(routes, list):
+        raise ValueError("Expected default IPv4 route list")
+    if not routes:
+        return Route("none", None, None)
+    choices = []
+    for row in routes:
+        if not isinstance(row, dict) or not re.fullmatch(r"[\w.:-]{1,15}", row.get("dev", "")):
+            raise ValueError("Invalid default IPv4 interface")
+        gateway = str(IPv4Address(row["gateway"])) if "gateway" in row else None
+        choices.append(Route(row["dev"], gateway, int(row.get("metric", 0))))
+    return min(choices, key=lambda route: route.metric)
+
+
+def carrier():
+    # An absent or administratively disabled interface gives no carrier evidence.
+    output = run("ip", "-j", "link", "show", "dev", "eth0", unavailable=1)
+    if output is None:
+        return None
+    links = json.loads(output)
+    for link in links:
+        if link["ifname"] == "eth0" and "UP" in link["flags"]:
+            return "LOWER_UP" in link["flags"]
+    return None
+
+
+def probe(address, count=2):
+    if not address:
+        return ()
+    try:
+        output = run("ping", "-n", "-c", str(count), "-i", "0.25", "-W", "1",
+                     address, expected=(0, 1), unavailable=2)
+    except subprocess.TimeoutExpired:
+        print("ICMP command timed out, probe count unknown", file=sys.stderr)
+        return ()
+    if output is None:
+        return ()
+    replies = [float(value) for value in re.findall(r"time[=<]([0-9.]+) ms", output)]
+    return tuple(replies[:count] + [None] * (count - len(replies)))
+
+
+def host_mapping(text):
+    for line in text.splitlines():
+        names = line.partition("#")[0].split()[1:]
+        if any(name.lower().rstrip(".") == "@@pi.control_hostname@@" for name in names):
+            return True
+    return False
+
+
+def resolve(host, *, dns_only=False):
+    status = "error"
+    start = time.monotonic()
+    options = ("-s", "dns") if dns_only else ()
+    for _ in range(1 if dns_only else 2):
+        try:
+            if run("getent", *options, "ahostsv4", host, expected=(0, 2)):
+                status = "ok"
+                break
+        except subprocess.TimeoutExpired:
+            status = "timeout"
+    return status, round((time.monotonic() - start) * 1000, 2)
+
+
+def first_reply(values):
+    return next((value for value in values if value is not None), None)
+
+
+def network(route):
+    gateway = probe(route.gateway)
+    public = probe("1.1.1.1")
+    backup = probe("8.8.8.8", 1) if first_reply(public) is None else ()
+    dns, dns_ms = resolve("example.com")
+    headscale, headscale_ms = resolve("@@pi.control_hostname@@")
+    resolver, resolver_ms = resolve("@@pi.control_hostname@@", dns_only=True)
+    mapped = host_mapping(Path("/etc/hosts").read_text(errors="replace"))
+    client = run("tailscale", "status", "--json", expected=(0, 1))
+    up = bool(client) and json.loads(client).get("BackendState") == "Running"
+    return dict(interface=route.interface, route_metric=route.metric, eth_carrier=carrier(),
+                gateway_ms=first_reply(gateway), internet_ms=first_reply(public + backup),
+                gateway_probes=gateway, internet_probes=public, fallback_probes=backup,
+                dns=dns == "ok", dns_ms=dns_ms, dns_status=dns, headscale_dns=headscale == "ok",
+                headscale_dns_status=headscale, headscale_hosts_override=mapped,
+                headscale_resolver_status=resolver, headscale_resolver_ms=resolver_ms,
+                headscale_dns_ms=headscale_ms, tailscale=up)
+
+
+def read(route):
+    now = int(time.time())
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    cpu = list(map(int, Path("/proc/stat").read_text().splitlines()[0].split()[1:9]))
+    mem = {row.split(":")[0]: int(row.split()[1])
+           for row in Path("/proc/meminfo").read_text().splitlines()}
+    sd = int(Path("/sys/block/mmcblk0/stat").read_text().split()[6]) * 512
+    temp = int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
+    power = int(run("vcgencmd", "get_throttled").split("=")[1], 16)
+    errors = run("journalctl", "-k", "-b", "--since=-60s", "--quiet", "--no-pager",
+                 "-o", "cat", "--grep=mmc.*error|EXT4-fs error|I/O error", expected=(0, 1))
+    counters = []
+    for device in ("wlan0", "eth0"):
+        for field in ("rx_bytes", "tx_bytes"):
+            path = Path("/sys/class/net") / device / "statistics" / field
+            counters.append(int(path.read_text()) if path.exists() else 0)
+    wireless = Path("/proc/net/wireless").read_text().splitlines()
+    discards = next((int(line.split()[8]) for line in wireless
+                     if line.strip().startswith("wlan0:")), None)
+    return Reading(ts=now, boot=boot, temperature_c=temp, throttle_flags=power,
+                   cpu_ticks=sum(cpu), idle_ticks=sum(cpu[3:5]), available_kib=mem["MemAvailable"],
+                   swap_used_kib=mem["SwapTotal"] - mem["SwapFree"], free_bytes=shutil.disk_usage("/").free,
+                   sd_written_bytes=sd, storage_errors=len(errors.splitlines()),
+                   wlan_rx=counters[0], wlan_tx=counters[1], eth_rx=counters[2], eth_tx=counters[3],
+                   wifi_discards=discards, **network(route))
+
+
+def init(db):
+    db.executescript("""
+    CREATE TABLE IF NOT EXISTS latest_route(
+      id INTEGER PRIMARY KEY CHECK(id=1), ts INTEGER NOT NULL, gateway TEXT);
+    CREATE TABLE IF NOT EXISTS readings(ts INTEGER PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS events(
+      id INTEGER PRIMARY KEY, kind TEXT NOT NULL, start INTEGER NOT NULL,
+      end INTEGER, result TEXT NOT NULL DEFAULT 'open');
+    CREATE UNIQUE INDEX IF NOT EXISTS one_open ON events(kind) WHERE end IS NULL;
+    """)
+
+
+def transitions(db, old, r, gateway):
+    previous = db.execute("SELECT ts,gateway FROM latest_route WHERE id=1").fetchone()
+    db.execute("INSERT OR REPLACE INTO latest_route VALUES(1,?,?)", (r.ts, gateway))
+    if not old or old.boot != r.boot or r.ts - old.ts > 180:
+        return False
+
+    def event(kind, detail):
+        db.execute("INSERT INTO events(kind,start,end,result) VALUES(?,?,?,?)",
+                   (kind, r.ts, r.ts, detail))
+
+    if old.eth_carrier is not None and r.eth_carrier is not None and old.eth_carrier != r.eth_carrier:
+        event("ethernet", "link up" if r.eth_carrier else "link down")
+    changes = []
+    if old.interface != r.interface:
+        changes.append(f"{old.interface} -> {r.interface}")
+    if previous and previous[0] == old.ts:
+        if old.route_metric != r.route_metric:
+            changes.append("metric changed")
+        if previous[1] != gateway:
+            changes.append("gateway changed")
+    if changes:
+        event("default route", ", ".join(changes))
+    return bool(changes)
+
+
+def record(db, r, gateway=None):
+    last = db.execute("SELECT data FROM readings ORDER BY ts DESC LIMIT 1").fetchone()
+    old = Reading(**json.loads(last[0])) if last else None
+    if old and r.ts <= old.ts:
+        raise ValueError("Clock has not advanced since last observation")
+    if old and (r.boot != old.boot or r.ts - old.ts > 180):
+        db.execute("UPDATE events SET end=?,result='unknown recovery' WHERE end IS NULL", (old.ts,))
+        db.execute("INSERT INTO events VALUES(NULL,?,?,?,'unobserved')",
+                   ("reboot" if r.boot != old.boot else "monitor gap", old.ts, r.ts))
+    checks = {"gateway": r.gateway_ms is not None, "internet": r.internet_ms is not None,
+              "dns": r.dns, "tailscale": r.tailscale}
+    for name, ok in checks.items():
+        if ok:
+            db.execute("UPDATE events SET end=?,result='recovered' WHERE kind=? AND end IS NULL",
+                       (r.ts, name))
+        else:
+            db.execute("INSERT OR IGNORE INTO events(kind,start) VALUES(?,?)", (name, r.ts))
+    data = asdict(r)
+    data["route_changed"] = transitions(db, old, r, gateway)
+    db.execute("INSERT INTO readings VALUES(?,?)", (r.ts, json.dumps(data)))
+    if old is None or r.ts // DAY != old.ts // DAY:
+        db.execute("DELETE FROM readings WHERE ts < ?", (r.ts - 90 * DAY,))
+        db.execute("DELETE FROM events WHERE end < ?", (r.ts - 365 * DAY,))
+
+
+def utc(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds")
+
+
+def rates(old, new):
+    if not old or old.boot != new.boot or not 0 < new.ts - old.ts <= 180:
+        return {}
+    def delta(field):
+        before, after = getattr(old, field), getattr(new, field)
+        return after - before if None not in (before, after) and after >= before else None
+    values = {}
+    ticks, idle = delta("cpu_ticks"), delta("idle_ticks")
+    if ticks and idle is not None:
+        values["cpu_busy_pct"] = round(100 * (1 - idle / ticks), 2)
+    for name in ("wlan_rx", "wlan_tx", "eth_rx", "eth_tx"):
+        amount = delta(name)
+        if amount is not None:
+            values[name + "_kbps"] = round(0.008 * amount / (new.ts - old.ts), 2)
+    values["sd_interval_bytes"] = delta("sd_written_bytes")
+    values["wifi_interval_discards"] = delta("wifi_discards")
+    return values
+
+
+def classification(r):
+    if r.interface == "none" or (r.interface == "eth0" and r.eth_carrier is False):
+        return "local_suspected"
+    if r.internet_ms is None:
+        if r.gateway_ms is None:
+            return "local_suspected" if r.gateway_probes else "ambiguous"
+        return "ambiguous" if r.dns else "upstream_suspected"
+    if not r.dns:
+        return "resolver_suspected"
+    return "reachable" if r.gateway_ms is not None else "ambiguous"
+
+
+def percentiles(values):
+    ordered = sorted(values)
+    n = len(ordered)
+    return {"count": n, **{f"p{p}_ms": ordered[math.ceil(n * p / 100) - 1] if n else None
+                          for p in (50, 95, 99)}}
+
+
+@dataclass
+class Correlation:
+    count: int = 0
+    x_sum: float = 0
+    y_sum: float = 0
+    xx: float = 0
+    yy: float = 0
+    xy: float = 0
+
+    def add(self, x, y):
+        if x is None or y is None:
+            return
+        self.count += 1
+        self.x_sum += x
+        self.y_sum += y
+        self.xx += x * x
+        self.yy += y * y
+        self.xy += x * y
+
+    def result(self):
+        n = self.count
+        vx = n * self.xx - self.x_sum ** 2
+        vy = n * self.yy - self.y_sum ** 2
+        value = None
+        if n >= 10 and vx > 0 and vy > 0:
+            value = round((n * self.xy - self.x_sum * self.y_sum) / math.sqrt(vx * vy), 3)
+        return {"count": n, "pearson_r": value}
+
+
+@dataclass(frozen=True)
+class Speed:
+    ts: int
+    download_mbps: float
+    upload_mbps: float
+    latency_ms: float
+
+    @classmethod
+    def load(cls, path):
+        # The results directory is writable by the test account. Read only small regular files.
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            meta = os.fstat(stream.fileno())
+            if not stat.S_ISREG(meta.st_mode) or meta.st_size > 65536:
+                raise ValueError("Invalid speed result file")
+            data = json.loads(stream.read(65537))
+        if not isinstance(data, dict) or data.get("provider") != "speed.cloudflare.com":
+            raise ValueError("Unexpected speed provider")
+        stamp = datetime.fromisoformat(data["completed_at"])
+        if not stamp.tzinfo or stamp.astimezone(timezone.utc).strftime("%Y-%m-%dT%H%M%S.%fZ.json") != path.name:
+            raise ValueError("Invalid speed result timestamp")
+        values = [data[field] for field in ("download_mbps", "upload_mbps", "latency_ms")]
+        if not all(type(x) in (float, int) and math.isfinite(x) and x > 0 for x in values):
+            raise ValueError("Invalid speed result values")
+        return cls(int(stamp.timestamp()), *values)
+
+
+def speed_summary(directory, now):
+    if not directory.is_dir():
+        return {"status": "unavailable"}
+    # Keep the final test per UTC day. Compare the latest pair with earlier days.
+    start = now // DAY - 33
+    cutoff = utc(start * DAY)[:10]
+    files = []
+    for path in directory.glob("*.json"):
+        if path.name >= cutoff:
+            files.append(path)
+            if len(files) > 512:
+                return {"status": "invalid", "reason": "too many recent results"}
+    daily = {}
+    for path in sorted(files):
+        try:
+            result = Speed.load(path)
+            if result.ts > now:
+                raise ValueError("Future speed result")
+        except (ValueError, TypeError, KeyError, OSError, OverflowError, RecursionError) as exc:
+            print(f"Invalid recent speed result ({type(exc).__name__})", file=sys.stderr)
+            return {"status": "invalid", "reason": "unreadable or invalid recent result"}
+        daily[result.ts // DAY] = result
+    if not daily:
+        return {"status": "unavailable"}
+    day = max(daily)
+    current = daily[day]
+    baseline = [row for key, row in daily.items() if day - 31 <= key < day - 1]
+    info = {"latest": asdict(current), "baseline_days": len(baseline)}
+    if now - current.ts > 36 * 3600:
+        return {**info, "status": "stale"}
+    if len(baseline) < 7 or day - 1 not in daily:
+        return {**info, "status": "insufficient_history"}
+    sustained = []
+    for metric in ("download_mbps", "upload_mbps", "latency_ms"):
+        normal = median(getattr(row, metric) for row in baseline)
+        info[metric + "_median"] = round(normal, 2)
+        pair = [getattr(row, metric) for row in (daily[day - 1], current)]
+        if metric == "latency_ms":
+            bad = min(pair) >= max(1.5 * normal, normal + 10)
+        else:
+            bad = max(pair) <= 0.70 * normal
+        if bad:
+            sustained.append(metric)
+    return {**info, "status": "regression" if sustained else "ok", "regressed": sustained}
+
+
+def window(db, start, now):
+    # Release the read lock between pages so a 90-day report does not block minute writes.
+    cursor = start
+    while cursor < now:
+        rows = db.execute("SELECT ts,data FROM readings WHERE ts > ? AND ts <= ? ORDER BY ts LIMIT 1440",
+                          (cursor, now)).fetchall()
+        if not rows:
+            break
+        for cursor, data in rows:
+            yield Reading(**json.loads(data))
+
+
+def summary(db, hours, now, speed_dir=SPEED_DIR):
+    start = now - hours * 3600
+    info = dict(start_utc=utc(start), end_utc=utc(now), samples=0, first_ts=None, last_ts=None,
+                sd_written_bytes=0, sd_observed_seconds=0)
+    counts = dict.fromkeys(("reachable", "local_suspected", "upstream_suspected",
+                            "resolver_suspected", "ambiguous"), 0)
+    targets = ("gateway", "internet", "fallback")
+    sent = dict.fromkeys(targets, 0)
+    latency = {target: [] for target in (*targets, "dns", "headscale_dns")}
+    jitter = {target: [] for target in targets}
+    correlations = {}
+    old = None
+    for r in window(db, start, now):
+        if not old:
+            info["first_ts"] = r.ts
+        info["last_ts"] = r.ts
+        info["samples"] += 1
+        counts[classification(r)] += 1
+        for target in targets:
+            probes = getattr(r, target + "_probes")
+            sent[target] += len(probes)
+            latency[target].extend(x for x in probes if x is not None)
+            if len(probes) == 2 and None not in probes:
+                jitter[target].append(abs(probes[1] - probes[0]))
+        for target in ("dns", "headscale_dns"):
+            duration = getattr(r, target + "_ms")
+            if getattr(r, target) and duration is not None:
+                latency[target].append(duration)
+        interval = rates(old, r)
+        if interval.get("sd_interval_bytes") is not None:
+            info["sd_written_bytes"] += interval["sd_interval_bytes"]
+            info["sd_observed_seconds"] += r.ts - old.ts
+        if interval and old.interface == r.interface and not r.route_changed and r.interface in ("eth0", "wlan0"):
+            link = r.interface[:-1]
+            activity = {d: interval.get(f"{link}_{d}_kbps") for d in ("rx", "tx")}
+            if link == "wlan":
+                activity["discards"] = interval["wifi_interval_discards"]
+            for target in ("gateway", "internet"):
+                for counter, amount in activity.items():
+                    key = f"{r.interface}_{counter}_{target}"
+                    correlations.setdefault(key, Correlation()).add(
+                        amount, first_reply(getattr(r, target + "_probes")))
+        old = r
+    loss = {}
+    for target, total in sent.items():
+        missing = total - len(latency[target])
+        loss[target] = dict(sent=total, lost=missing, pct=round(100 * missing / total, 2) if total else None)
+    return dict(**info, loss=loss, classifications=counts,
+                latency={name: percentiles(values) for name, values in latency.items()},
+                jitter={name: percentiles(values) for name, values in jitter.items()},
+                congestion={key: pair.result() for key, pair in correlations.items()},
+                caveat="Pi-only observations. Associations do not establish router congestion or ISP fault.",
+                speed=speed_summary(speed_dir, now))
+
+
+def report(db, mode, limit):
+    if mode == "events":
+        last = db.execute("SELECT max(ts) FROM readings").fetchone()[0]
+        rows = db.execute("SELECT kind,start,end,result FROM events ORDER BY id DESC LIMIT ?", (limit,))
+        print("CHECK | START UTC | END UTC | OBSERVED SECONDS | STATUS")
+        for kind, start, end, result in rows:
+            print(kind, utc(start), utc(end) if end else "-", (end or last) - start,
+                  result, sep=" | ")
+        return
+    first, last, count = db.execute(
+        "SELECT min(ts),max(ts),count(*) FROM (SELECT ts FROM readings ORDER BY ts DESC LIMIT ?)",
+        (limit + 1,)).fetchone()
+    if not count:
+        return
+    old = None
+    for index, r in enumerate(window(db, first - 1, last)):
+        if index or count <= limit:
+            print(json.dumps({"utc": utc(r.ts), **asdict(r), "classification": classification(r), **rates(old, r)}))
+        old = r
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=["collect", "events", "samples", "summary"])
+    parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument("--hours", type=int, default=24, help="summary window, 1–2160 hours")
+    args = parser.parse_args()
+    if not 1 <= args.hours <= 2160:
+        parser.error("hours must be 1..2160")
+    if not 1 <= args.limit <= 150000:
+        parser.error("limit must be 1..150000")
+    os.umask(0o077)
+    if args.mode == "collect":
+        route = default_route()
+        reading = read(route)
+        with sqlite3.connect(DATABASE) as db:
+            init(db)
+            record(db, reading, route.gateway)
+    else:
+        with sqlite3.connect(f"file:{DATABASE}?mode=ro", uri=True) as db:
+            if args.mode == "summary":
+                print(json.dumps(summary(db, args.hours, int(time.time()))))
+            else:
+                report(db, args.mode, args.limit)
+
+
+if __name__ == "__main__":
+    main()

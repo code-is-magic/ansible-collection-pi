@@ -1,0 +1,209 @@
+#!/usr/bin/python3 -I
+"""Manage one dashboard transaction at a time. Do not accept arbitrary paths or commands."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+HOME = Path('/var/lib/demo-release')
+WEB = Path('/var/www/demo-ui')
+LIVE = WEB / 'current'
+DATA = Path('/usr/local/sbin/demo-ui-data')
+PROGRAM = '/usr/local/sbin/demo-release'
+TIMER = 'demo-release-failback'
+STATE = HOME / 'state.json'
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def run(*argv, timeout=12):
+    return subprocess.check_output(argv, timeout=timeout, stderr=subprocess.DEVNULL)
+
+
+def atomic(path, body, mode=0o600):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        stream.write(body)
+        stream.flush()
+        os.fchmod(stream.fileno(), mode)
+        os.fsync(stream.fileno())
+    os.replace(stream.name, path)
+    sync_dir(path.parent)
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def save(state):
+    atomic(STATE, json.dumps(state, separators=(',', ':')).encode())
+
+
+def entry(scope, commit):
+    issues = json.loads((HOME / 'scopes.json').read_text())[scope]
+    require(re.fullmatch('[a-z][a-z0-9_]{0,31}', scope) and re.fullmatch('[a-f0-9]{12}', commit),
+            'Invalid deployment')
+    require(isinstance(issues, list) and 1 <= len(issues) <= 20 and
+            all(re.fullmatch('[A-Z][0-9]{1,3}[a-z]?', issue) for issue in issues), 'Invalid issue IDs')
+    return dict(scope=scope, commit=commit, issues=issues, ts=int(time.time()))
+
+
+def append(state, scope, commit):
+    state['rows'] = [entry(scope, commit), *state.get('rows', [])][:40]
+
+
+def pair(release, collector):
+    require(re.fullmatch('[a-f0-9]{64}', release), 'Invalid static release')
+    return {'release': release, 'collector': hashlib.sha256(collector).hexdigest()}
+
+
+def transport():
+    if Path('/run/demo-ui-backend/http.sock').is_socket():
+        return 'demo-ui-backend'
+    return 'demo-ui'
+
+
+def refresh():
+    run('systemctl', 'stop', transport() + '.service')
+
+
+def activate(target, collector, boot=False):
+    require(pair(target['release'], collector) == target, 'Invalid collector digest')
+    require((WEB / target['release'] / 'index.html').is_file(), 'Missing static release')
+    atomic(DATA, collector, 0o700)
+    pointer = WEB / 'pending-release'
+    pointer.unlink(missing_ok=True)
+    pointer.symlink_to(target['release'])
+    os.replace(pointer, LIVE)
+    sync_dir(WEB)
+    if not boot:
+        refresh()
+
+
+def verify(target):
+    # Use the actual on-demand worker. Do not treat an open port as a working page.
+    via = ['--unix-socket', '/run/demo-ui-backend/http.sock'] if transport() == 'demo-ui-backend' else []
+    def fetch(path):
+        return run('curl', '-q', '--noproxy', '*', '--fail', '--silent', '--max-time', '10',
+                   '--max-filesize', '4194304', *via, 'http://@@pi.tailnet_ipv4@@' + path)
+    require(pair(os.readlink(LIVE), DATA.read_bytes()) == target, 'Unexpected live pair')
+    html = fetch('/')
+    require(b'id="content"' in html, 'Missing dashboard')
+    for ext in ('js', 'css'):
+        match = re.search(rb'["\x27](/assets/[A-Za-z0-9_.-]+\.' + ext.encode() + rb')["\x27]', html)
+        require(match is not None, 'Missing asset')
+        path = match[1].decode()
+        body = fetch(path)
+        require(body and body == (WEB / target['release'] / path[1:]).read_bytes(), 'Bad asset')
+    api = json.loads(fetch('/api/status'))
+    require(api.get('release') == target['release'] and type(api.get('ts')) is int and
+            abs(time.time()-api['ts']) < 45 and not api.get('errors') and
+            all(isinstance(api.get(k), list) and api[k] for k in ('timers', 'report')),
+            'Dashboard API unavailable')
+
+
+def restore(state, boot=False):
+    pending = state.get('pending')
+    previous = pending['prior'] if pending else state.get('previous')
+    if previous is None:
+        require(pending, 'No previous release')
+        LIVE.unlink(missing_ok=True)
+        DATA.unlink(missing_ok=True)
+    else:
+        body = (HOME / previous['collector']).read_bytes()
+        activate(previous, body, boot=boot)
+        if not boot:
+            verify(previous)
+    if not pending:
+        state.pop('previous', None)
+    state.pop('pending', None)
+    save(state)
+
+
+def begin(state, release, commit):
+    require(not state.get('pending'), 'Release already pending')
+    entry('ui', commit)
+    candidate = (HOME / 'candidate').read_bytes()
+    target = pair(release, candidate)
+    prior = None
+    if LIVE.is_symlink():
+        body = DATA.read_bytes()
+        prior = pair(os.readlink(LIVE), body)
+        verify(prior)
+        if prior == target:
+            print('unchanged')
+            return
+        atomic(HOME / prior['collector'], body)
+    else:
+        require(not LIVE.exists() and not DATA.exists(), 'Partial installation')
+    run('systemd-run', '--quiet', '--collect', '--unit=' + TIMER, '--on-active=150s',
+        '--timer-property=AccuracySec=1s', PROGRAM, 'timeout')
+    run('systemctl', 'is-active', '--quiet', TIMER + '.timer')
+    state['pending'] = dict(prior=prior, target=target, commit=commit)
+    save(state)
+    try:
+        activate(target, candidate)
+        verify(target)
+    except Exception:
+        restore(state)
+        raise
+    print('pending')
+
+
+def confirm(state):
+    pending = state['pending']
+    verify(pending['target'])
+    run('systemctl', 'is-active', '--quiet', TIMER + '.timer')
+    state['previous'] = pending['prior']
+    append(state, 'ui', pending['commit'])
+    del state['pending']
+    save(state)
+    run('systemctl', 'stop', TIMER + '.timer')
+
+
+def main(argv):
+    os.umask(0o077)
+    action, *args = argv
+    with (HOME / 'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = json.loads(STATE.read_text()) if STATE.exists() else {}
+        if action == 'begin' and len(args) == 2:
+            begin(state, *args)
+        elif action == 'confirm' and not args:
+            confirm(state)
+        elif action in ('timeout', 'recover', 'abort') and not args:
+            if state.get('pending'):
+                restore(state, boot=action == 'recover')
+        elif action == 'rollback' and not args:
+            restore(state)
+        elif action == 'validate' and len(args) == 1:
+            entry(args[0], '0'*12)
+        elif action == 'record' and len(args) == 2 and args[0] != 'ui':
+            append(state, *args)
+            save(state)
+        elif action == 'history' and not args:
+            print(json.dumps(state.get('rows', [])))
+        elif action == 'status' and not args:
+            print(json.dumps(dict(release=os.readlink(LIVE), pending=bool(state.get('pending')),
+                                  previous=state.get('previous'))))
+        else:
+            raise ValueError('Unsupported operation')
+
+
+if __name__ == '__main__':
+    try:
+        main(sys.argv[1:])
+    except Exception as exc:
+        raise SystemExit(f'Dashboard release operation failed ({type(exc).__name__})') from None

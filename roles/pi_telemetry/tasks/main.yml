@@ -1,0 +1,64 @@
+---
+- name: Require approved Pi
+  ansible.builtin.assert:
+    that:
+      - pi_target | pi_validate_target
+      - inventory_hostname == pi_target.hostname
+      - ansible_facts.hostname == pi_target.hostname
+      - ansible_facts.architecture == pi_target.architecture
+      - pi_schedule.keys() | reject('match', '^[a-z][a-z0-9-]*$') | list | length == 0
+      - pi_schedule | length <= 24
+
+- name: Require the existing health timer
+  ansible.builtin.command: systemctl is-enabled demo-health.timer
+  changed_when: false
+  check_mode: false
+
+- name: Prepare observer directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    owner: root
+    group: root
+    state: directory
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /etc/demo-pi, mode: '0700'}
+    - {path: /var/lib/demo-trends, mode: '0700'}
+    - {path: /etc/systemd/system/demo-health.service.d, mode: '0755'}
+
+- name: Limit the observer to centrally managed timer names
+  ansible.builtin.copy:
+    content: "{{ pi_schedule.keys() | sort | to_json }}\n"
+    dest: /etc/demo-pi/observed-jobs.json
+    mode: '0600'
+    owner: root
+    group: root
+
+- name: Install bounded local observer
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-telemetry', rstrip=false) | pi_render(pi_target) }}"
+    dest: /usr/local/sbin/demo-telemetry
+    owner: root
+    group: root
+    mode: '0750'
+    validate: /usr/bin/python3 -I -m ast %s
+
+- name: Install independent observer and health trigger
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [demo-telemetry.service, demo-health.service.d/telemetry.conf]
+  register: telemetry_units
+
+- name: Read units without restarting health or changing schedules
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: telemetry_units.changed
+
+- name: Verify the new observer and its trigger
+  ansible.builtin.command: systemd-analyze verify demo-telemetry.service demo-health.service
+  changed_when: false
+  when: not ansible_check_mode

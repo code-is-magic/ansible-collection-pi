@@ -1,0 +1,140 @@
+#!/usr/bin/python3 -I
+"""Publish only the newest validated I13 measurement, never the raw result."""
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import sys
+
+SOURCE = Path("/var/lib/demo-speedtest/results")
+OUTPUT = Path("/var/lib/demo-published/speedtest")
+LATEST = "latest.json"
+METRICS = ("latency_ms", "download_mbps", "upload_mbps")
+LIMIT = 65536
+
+
+@contextmanager
+def directory(path):
+    """Pin each component, including the final directory, without traversing links."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", flags)
+    try:
+        for name in path.parts[1:]:
+            child = os.open(name, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate fields")
+    return obj
+
+
+@dataclass(frozen=True)
+class Result:
+    completed_at: datetime
+    latency_ms: float
+    download_mbps: float
+    upload_mbps: float
+
+    @classmethod
+    def read(cls, folder, name, now):
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        with os.fdopen(fd, "rb") as source:
+            meta = os.fstat(fd)
+            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_size > LIMIT:
+                raise ValueError("unexpected file")
+            raw = source.read(LIMIT + 1)
+        if len(raw) > LIMIT:
+            raise ValueError("oversize result")
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+        if not isinstance(data, dict):
+            raise ValueError("expected result object")
+        if name == LATEST:
+            if set(data) != {"completed_at", *METRICS}:
+                raise ValueError("unexpected published fields")
+        elif data.get("provider") != "speed.cloudflare.com":
+            raise ValueError("unexpected source")
+        stamp = data.get("completed_at")
+        if not isinstance(stamp, str) or not re.fullmatch(
+                r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)", stamp):
+            raise ValueError("expected UTC timestamp")
+        when = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if when.utcoffset() != timedelta(0) or when > now:
+            raise ValueError("invalid completion time")
+        if name != LATEST and when.strftime("%Y-%m-%dT%H%M%S.%fZ.json") != name:
+            raise ValueError("timestamp does not match source filename")
+        values = [data.get(field) for field in METRICS]
+        if not all(type(x) in (float, int) and math.isfinite(x) and x >= 0 for x in values):
+            raise ValueError("invalid measurement")
+        return cls(when, *values)
+
+    def write(self, folder):
+        public = {"completed_at": self.completed_at.isoformat(),
+                  **{key: getattr(self, key) for key in METRICS}}
+        temp = ".pending-" + secrets.token_hex(12)
+        fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=folder)
+        try:
+            with os.fdopen(fd, "w") as stream:
+                json.dump(public, stream, allow_nan=False)
+                stream.write("\n")
+                stream.flush()
+                os.fchmod(fd, 0o644)
+                os.fsync(fd)
+            os.replace(temp, LATEST, src_dir_fd=folder, dst_dir_fd=folder)
+        except BaseException:
+            os.unlink(temp, dir_fd=folder)
+            raise
+        os.fsync(folder)
+
+
+def publish(now):
+    with directory(OUTPUT) as dest, directory(SOURCE) as src:
+        fcntl.flock(dest, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with os.scandir(dest) as entries:
+            if any(entry.name != LATEST for entry in entries):
+                raise ValueError("unexpected publication directory contents")
+        current = None
+        try:
+            current = Result.read(dest, LATEST, now)
+        except FileNotFoundError:
+            print("Seeding first publication", file=sys.stderr)
+        candidates = []
+        with os.scandir(src) as entries:
+            for index, entry in enumerate(entries):
+                if index >= 10000:
+                    raise ValueError("result directory too large")
+                if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}\.[0-9]{6}Z\.json", entry.name):
+                    candidates.append(entry.name)
+        for name in sorted(candidates, reverse=True):
+            try:
+                result = Result.read(src, name, now)
+            except (OSError, ValueError, OverflowError, RecursionError) as exc:
+                print(f"Skipped invalid speed result ({type(exc).__name__})", file=sys.stderr)
+                continue
+            if current and result.completed_at <= current.completed_at:
+                return "unchanged"
+            result.write(dest)
+            return "published"
+        raise ValueError("no valid result")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 1:
+        raise SystemExit("demo-publish-speed accepts no arguments")
+    try:
+        print(publish(datetime.now(timezone.utc)))
+    except (OSError, ValueError, OverflowError, RecursionError) as exc:
+        raise SystemExit(f"Cannot publish speed result. Check input and output ({type(exc).__name__}).") from None

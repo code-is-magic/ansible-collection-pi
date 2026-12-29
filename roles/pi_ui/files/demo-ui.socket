@@ -1,0 +1,10 @@
+[Unit]
+Description=Pi dashboard on the Headscale address
+
+[Socket]
+ListenStream=@@pi.tailnet_ipv4@@:80
+FreeBind=yes
+Backlog=32
+
+[Install]
+WantedBy=sockets.target

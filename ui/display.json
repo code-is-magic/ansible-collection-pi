@@ -1,0 +1,6 @@
+{
+  "hostname": "fixture-pi",
+  "user": "fixture",
+  "workspace": "/home/fixture/projects",
+  "timezone": "Etc/UTC"
+}
