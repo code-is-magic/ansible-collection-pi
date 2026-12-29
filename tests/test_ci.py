@@ -21,7 +21,7 @@ class Automation(unittest.TestCase):
         self.assertNotIn("permissions", job)
         self.assertNotIn("secrets.", text)
         self.assertEqual([step["run"].strip() for step in job["steps"] if "run" in step],
-                         ["uv python install 3.14\nmake setup-dev", "make ci"])
+                         ["uv python install 3.14\nmake setup-dev", "make ci", "make collection-release"])
         actions = [step for step in job["steps"] if "uses" in step]
         self.assertEqual([step["uses"].split("@")[0] for step in actions],
                          ["actions/checkout","astral-sh/setup-uv","actions/setup-node"])

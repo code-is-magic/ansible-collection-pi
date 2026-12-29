@@ -1,5 +1,7 @@
 """Build and verify the versioned collection, without a Galaxy server."""
+import argparse
 import gzip
+import io
 from hashlib import sha256
 import json
 import os
@@ -42,33 +44,69 @@ def sources():
 
 
 def normalize(source, target):
-    # Keep the Galaxy manifests and bytes, discard local owner and timestamp metadata.
+    # Canonicalize the order of FILES.json, preserving each Galaxy file digest.
+    # Archives from different filesystems must not depend on directory traversal order.
     with tarfile.open(source, "r:gz") as raw, target.open("wb") as output, \
             gzip.GzipFile(filename="",fileobj=output,mode="wb",mtime=0) as stream, \
             tarfile.open(fileobj=stream,mode="w") as archive:
+        files = json.load(raw.extractfile("FILES.json"))
+        files["files"].sort(key=lambda row: row["name"])
+        manifest = json.load(raw.extractfile("MANIFEST.json"))
+        encoded = json.dumps(files, sort_keys=True, indent=1).encode()
+        manifest["file_manifest_file"]["chksum_sha256"] = sha256(encoded).hexdigest()
+        overrides = {"FILES.json": encoded, "MANIFEST.json": json.dumps(manifest,sort_keys=True,indent=1).encode()}
         for entry in sorted(raw, key=lambda e: e.name):
             check(entry.isfile() or entry.isdir(), "Unexpected link in collection")
             entry.mtime = entry.uid = entry.gid = 0
             entry.uname = entry.gname = ""
             entry.pax_headers = {}
-            archive.addfile(entry,raw.extractfile(entry) if entry.isfile() else None)
+            if entry.name in overrides:
+                entry.size = len(overrides[entry.name])
+                archive.addfile(entry, io.BytesIO(overrides[entry.name]))
+            else:
+                archive.addfile(entry,raw.extractfile(entry) if entry.isfile() else None)
+
+
+def clean_revision():
+    status = subprocess.check_output(["git","status","--porcelain","--untracked-files=all"],cwd=ROOT)
+    check(not status, "Release builds require a clean committed checkout")
+    return subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT).decode().strip()
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release", action="store_true", help="Package only a clean Git commit")
+    revision = clean_revision() if parser.parse_args().release else None
     galaxy = Path(sys.executable).with_name("ansible-galaxy")
     check(galaxy.is_file(), "Run make setup for ansible-galaxy")
     config = yaml.safe_load((ROOT/"galaxy.yml").read_text())
     check((config["namespace"],config["name"]) == ("code_is_magic","pi"),"Unexpected collection identity")
     name = f"code_is_magic-pi-{config['version']}.tar.gz"
-    check(not DIST.is_symlink() and not INSTALL.is_symlink(), "Unexpected collection output links")
+    check(not DIST.is_symlink() and (INSTALL/PREFIX).resolve() == INSTALL/PREFIX,
+          "Unexpected collection output links")
     DIST.mkdir(exist_ok=True)
     paths = set(sources())
     with tempfile.TemporaryDirectory(dir=DIST) as scratch:
         tmp = Path(scratch)
         stage = tmp/PREFIX
+        if revision:
+            tree = subprocess.check_output(["git","ls-tree","-rz",revision],cwd=ROOT)
+            objects = {}
+            for record in tree.split(b"\0"):
+                if record:
+                    header, filename = record.split(b"\t",1)
+                    mode, kind, oid = header.decode().split()
+                    check(kind == "blob" and mode in {"100644","100755"}, "Unsupported Git entry")
+                    objects[Path(filename.decode())] = mode,oid
         for path in sorted(paths):
-            (stage/path).parent.mkdir(parents=True,exist_ok=True)
-            shutil.copy(ROOT/path,stage/path)
+            dest = stage/path
+            dest.parent.mkdir(parents=True,exist_ok=True)
+            if revision:
+                mode,oid = objects[path]
+                dest.write_bytes(subprocess.check_output(["git","cat-file","blob",oid],cwd=ROOT))
+                dest.chmod(0o755 if mode == "100755" else 0o644)
+            else:
+                shutil.copy(ROOT/path,dest)
         subprocess.run([galaxy,"collection","build","--output-path",tmp],cwd=stage,check=True)
         artifact = tmp/"normalized"/name
         artifact.parent.mkdir()
@@ -83,6 +121,9 @@ def main():
         check(expected==actual, f"Unexpected collection entries: {sorted(map(str,actual^expected))}")
         check(all((installed/p).read_bytes()==(ROOT/p).read_bytes() for p in expected),
               "Installed collection differs from the checkout")
+        if revision:
+            check(clean_revision() == revision, "Revision changed while building")
+            print(f"Clean revision {revision}")
         digest = sha256(artifact.read_bytes()).hexdigest()
         artifact.replace(DIST/name)
         checksum = tmp/(name+".sha256")

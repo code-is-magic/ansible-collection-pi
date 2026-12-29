@@ -1,0 +1,26 @@
+DOCUMENTATION:
+  name: pi_render
+  author: code-is-magic contributors
+  version_added: "1.0.0"
+  short_description: Replace literal target placeholders in a Pi service payload
+  description:
+    - Validates a complete target, then replaces declared C(@@pi.field@@) markers without interpreting template code.
+    - Rejects unknown or unresolved markers. Use the example inventory for the target schema.
+  positional: _input, raw
+  options:
+    _input:
+      description: Text of a service file or program.
+      type: str
+      required: true
+    raw:
+      description: Validated settings for one device.
+      type: dict
+      required: true
+EXAMPLES: |
+  - name: Render the local settings
+    ansible.builtin.debug:
+      msg: "{{ 'User=@@pi.user@@' | code_is_magic.pi.pi_render(pi_target) }}"
+RETURN:
+  _value:
+    description: The substituted text.
+    type: str
