@@ -1,0 +1,15 @@
+# Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
+_commit: v2.8.0
+_src_path: gh:Richard-Lynch/template-core
+admin_bypass: false
+ask_targets: []
+codeowners: '@Richard-Lynch'
+collection_name: pi
+description: Raspberry Pi administration roles, host configuration filters and an
+    offline controller lab
+galaxy_namespace: code_is_magic
+project_name: ansible-collection-pi
+release_app_id: 0
+repo_owner: code-is-magic
+stacks:
+- ansible

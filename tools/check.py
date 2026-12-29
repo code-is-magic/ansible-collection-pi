@@ -59,7 +59,7 @@ def ansible() -> None:
     inventory = subprocess.check_output(["ansible-inventory", "-i", "inventory.yml", "--list"])
     validate_inventory(json.loads(inventory))
     plays = sorted(str(path.relative_to(ROOT)) for pattern in ("*.yml", "playbooks/**/*.yml")
-                   for path in ROOT.glob(pattern) if path.name not in ("inventory.yml", "galaxy.yml"))
+                   for path in ROOT.glob(pattern) if path.name not in ("inventory.yml", "galaxy.yml", ".copier-answers.yml", "zizmor.yml"))
     require(bool(plays), "Missing Ansible plays")
     subprocess.run(["ansible-playbook", "-i", "inventory.yml", "--syntax-check", *plays], check=True)
 

@@ -137,7 +137,7 @@ class Network(unittest.TestCase):
         with patch.dict(self.scope, run=Mock(return_value="")):
             self.assertEqual(h["resolve"]("controller.example.org", dns_only=True)[0], "error")
             self.scope["run"].assert_called_once_with("getent", "-s", "dns", "ahostsv4",
-                                                     "controller.example.org", expected=(0, 2))
+                                                      "controller.example.org", expected=(0, 2))
 
     def test_routes(self):
         routes = [{"dev": "wlan0", "metric": 600}, {"dev": "eth0", "metric": 10}]
@@ -177,6 +177,7 @@ class Network(unittest.TestCase):
 
     def test_speed(self):
         day = h["DAY"]
+
         def speed(i, down=100, up=50, latency=20):
             dt = datetime.fromtimestamp(i * day, timezone.utc)
             row = dict(provider="speed.cloudflare.com", completed_at=dt.isoformat(),

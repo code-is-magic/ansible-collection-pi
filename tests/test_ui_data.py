@@ -29,10 +29,10 @@ class Dashboard(unittest.TestCase):
     def test_full_day_and_bound(self):
         rows = []
         for idx in range(1441):
-            reading = history["Reading"](idx*60, "private-boot-id", "wlan0", 2, 10, True, True,
-                                         45, 0, idx*100, idx*60, 4000, 0, 45000, idx*10,
-                                         0, idx*6000, 0, 0, 0, 0, gateway_probes=(2,None),
-                                         internet_probes=(9,10), dns_status="ok", headscale_dns_status="timeout")
+            reading = history["Reading"](idx * 60, "private-boot-id", "wlan0", 2, 10, True, True,
+                                         45, 0, idx * 100, idx * 60, 4000, 0, 45000, idx * 10,
+                                         0, idx * 6000, 0, 0, 0, 0, gateway_probes=(2, None),
+                                         internet_probes=(9, 10), dns_status="ok", headscale_dns_status="timeout")
             rows.append((reading.ts, json.dumps(vars(reading))))
         self.db.executemany("INSERT INTO readings VALUES (?,?)", rows)
         series, summary = ui["readings"](self.db, 86400, history)
@@ -49,7 +49,7 @@ class Dashboard(unittest.TestCase):
         self.assertIsNone(series[0]["cpu_busy_pct"])
         encoded = json.dumps(series)
         self.assertNotIn("private-boot-id", encoded)
-        self.assertLess(len(encoded), 200*1024)
+        self.assertLess(len(encoded), 200 * 1024)
 
     def test_events_and_report_exclude_details(self):
         self.db.execute("INSERT INTO events VALUES(NULL, 'default route', 15, 15, 'private-name')")
@@ -59,11 +59,11 @@ class Dashboard(unittest.TestCase):
         raw = {"R4": {"status": "review", "message": "private-name"},
                "R999": {"status": "ok", "message": "private-name"},
                "R7": {"status": "learning", "evidence": {"observed": 9, "required": 20,
-                                                           "budget_gib": "private-name", "extra": 77}},
+                                                         "budget_gib": "private-name", "extra": 77}},
                "R10": {"status": "pending", "evidence": {"earliest_ts": 10}},
                "R8": {"status": "private-name"}}
         with patch("subprocess.run", return_value=SimpleNamespace(returncode=1, stdout=json.dumps(raw))):
-            rows = {r["id"]:r for r in ui["report"]()}
+            rows = {r["id"]: r for r in ui["report"]()}
         self.assertNotIn("private-name", json.dumps(rows))
         self.assertNotIn("R999", rows)
         self.assertEqual(rows["R7"]["evidence"], dict(observed=9, required=20))
@@ -82,15 +82,15 @@ class Dashboard(unittest.TestCase):
             ui["small"](link)
 
     def test_missing_sources_stay_visible(self):
-        with patch.dict(globals_, LIB=self.folder, history_api=lambda:history, timers=lambda:[],
-                        system_info=lambda:{}, report=lambda:[], manager=lambda:{},
-                        versions=lambda:{}, release=lambda:None, client_metrics=lambda:{}), redirect_stderr(io.StringIO()):
+        with patch.dict(globals_, LIB=self.folder, history_api=lambda: history, timers=lambda: [],
+                        system_info=lambda: {}, report=lambda: [], manager=lambda: {},
+                        versions=lambda: {}, release=lambda: None, client_metrics=lambda: {}), redirect_stderr(io.StringIO()):
             result = ui["snapshot"](1800)
         self.assertEqual(result["history"], [])
         self.assertIsNone(result["latest"])
         self.assertEqual(result["summary"]["samples"], 0)
         self.assertIsNone(result["health"]["ok"])
-        self.assertEqual(set(result["errors"]), {"history","health","speed"})
+        self.assertEqual(set(result["errors"]), {"history", "health", "speed"})
         self.assertFalse((self.folder / "demo-history/history.sqlite3").exists())
 
     def test_timer_units_microseconds(self):
@@ -111,31 +111,31 @@ class Dashboard(unittest.TestCase):
             self.assertIn(dict(name="control-pin", active=True, last=1, next=60), ui["timers"]())
         audit = self.folder / "demo-control-pin/status.json"
         audit.parent.mkdir()
-        audit.write_text(json.dumps({"status":"mismatch", "ts":123, "unsafe":"private-name"}))
+        audit.write_text(json.dumps({"status": "mismatch", "ts": 123, "unsafe": "private-name"}))
         sample = dict(ts=125, dns_status="ok", dns_ms=2, headscale_dns_status="ok", headscale_dns_ms=1,
                       headscale_hosts_override=True, headscale_resolver_status="timeout", tailscale=True)
         with patch.dict(report["dns"].__globals__, PIN=audit):
-            results = {"R1":report["dns"](sample)}
+            results = {"R1": report["dns"](sample)}
         output = io.StringIO()
         with redirect_stdout(output):
             code = report["show"](results, as_json=True)
         with patch.dict(globals_, LIB=self.folder), patch("subprocess.run",
-                return_value=SimpleNamespace(returncode=code, stdout=output.getvalue())):
+                                                          return_value=SimpleNamespace(returncode=code, stdout=output.getvalue())):
             row = next(r for r in ui["report"]() if r["id"] == "R1")
         self.assertEqual(row["status"], "review")
         self.assertEqual(row["evidence"], dict(ts=125, local_override=1, resolver_ok=0,
-                                              pin_status="mismatch", pin_ts=123))
+                                               pin_status="mismatch", pin_ts=123))
         self.assertNotIn("private-name", json.dumps(row))
 
     def test_live_schedule_format_and_state(self):
         row = dict(active=True)
-        ui["schedule"](row, {"TimersCalendar":"{ OnCalendar=Sun *-*-* 04:30:00 ; next_elapse=... }",
-                             "RandomizedDelayUSec":"15min", "Persistent":"yes", "ActiveState":"inactive"})
+        ui["schedule"](row, {"TimersCalendar": "{ OnCalendar=Sun *-*-* 04:30:00 ; next_elapse=... }",
+                             "RandomizedDelayUSec": "15min", "Persistent": "yes", "ActiveState": "inactive"})
         self.assertEqual(row, dict(active=False, calendar="Sun *-*-* 04:30:00", jitter_s=900, catch_up=True))
-        self.assertEqual(ui["service_state"]({})[0]["state"],"unknown")
+        self.assertEqual(ui["service_state"]({})[0]["state"], "unknown")
 
     def test_freshness_unknown_stale_future(self):
-        for stamp, state in ((None,"missing"), (0,"missing"), (5,"stale"), (1000,"ok"), (2000,"future")):
+        for stamp, state in ((None, "missing"), (0, "missing"), (5, "stale"), (1000, "ok"), (2000, "future")):
             self.assertEqual(ui["freshness"](stamp, 1000, 900)["status"], state)
 
     def test_no_identifiers_in_telemetry(self):
@@ -146,7 +146,7 @@ tailscaled_home_derp_region_id 99
 tailscaled_outbound_packets_total{peer="private"} 500
 """):
             values = ui["client_metrics"]()
-            self.assertEqual(values["inbound_bytes_total"],1536)
+            self.assertEqual(values["inbound_bytes_total"], 1536)
             self.assertIsNone(values["outbound_packets_total"])
-            self.assertNotIn("private",json.dumps(values))
-            self.assertNotIn("region",json.dumps(values))
+            self.assertNotIn("private", json.dumps(values))
+            self.assertNotIn("region", json.dumps(values))

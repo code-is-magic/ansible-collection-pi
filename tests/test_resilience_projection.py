@@ -18,7 +18,7 @@ class RuntimeProjection(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        self.state = self.root/"status.json"
+        self.state = self.root / "status.json"
         variables = patch.dict(DATA["snapshot"].__globals__, RESILIENCE=self.state, LIB=self.root)
         variables.start()
         self.addCleanup(variables.stop)
@@ -26,8 +26,8 @@ class RuntimeProjection(unittest.TestCase):
             ts=NOW, mono=1234, secret='private',
             storage=dict(state='failed', read_only=True, raw='private'),
             clock=dict(state='failed', checked=123, synced=False, jump_at=1234,
-                       jump_s=-120, unreliable_from=NOW-120, unreliable_to=NOW),
-            updates=dict(state='ok', checked=123, index_ts=NOW-100, install_ts=NOW-80, failed_ts=None))
+                       jump_s=-120, unreliable_from=NOW - 120, unreliable_to=NOW),
+            updates=dict(state='ok', checked=123, index_ts=NOW - 100, install_ts=NOW - 80, failed_ts=None))
 
     def read(self, now=NOW):
         self.state.write_text(json.dumps(self.record))
@@ -41,15 +41,15 @@ class RuntimeProjection(unittest.TestCase):
         self.assertTrue(data["storage"]["read_only"])
         for marker in ('private', 'checked', 'mono', 'jump_at'):
             self.assertNotIn(marker, json.dumps(data))
-        self.assertEqual(self.read(NOW+180)["freshness"]["status"], "ok")
-        self.assertEqual(self.read(NOW+181)["freshness"]["status"], "stale")
-        self.assertEqual(self.read(NOW-61)["freshness"]["status"], "future")
+        self.assertEqual(self.read(NOW + 180)["freshness"]["status"], "ok")
+        self.assertEqual(self.read(NOW + 181)["freshness"]["status"], "stale")
+        self.assertEqual(self.read(NOW - 61)["freshness"]["status"], "future")
 
     def test_malformed_fields_do_not_hide_storage_warning(self):
         self.record.update(clock=dict(state="private", jump_s="private", synced=1), updates="private", ts=False)
         self.record["storage"]["state"] = "ok"
         data = self.read()
-        self.assertEqual(data['storage'], {'state':'failed', 'read_only':True})
+        self.assertEqual(data['storage'], {'state': 'failed', 'read_only': True})
         self.assertNotIn("private", json.dumps(data))
         self.assertIsNone(data['clock']['synced'])
         self.assertIsNone(data['clock']['jump_s'])
@@ -58,6 +58,7 @@ class RuntimeProjection(unittest.TestCase):
 
     def test_unavailable_sd_sources(self):
         self.read()
+
         def unavailable():
             raise OSError("private")
         with patch.dict(DATA['snapshot'].__globals__, history_api=unavailable, report=unavailable,
@@ -66,15 +67,15 @@ class RuntimeProjection(unittest.TestCase):
             data = DATA['snapshot'](NOW)
         self.assertEqual(data['resilience']['storage']['state'], 'failed')
         self.assertEqual(data['history'], [])
-        self.assertIn('history',data['errors'])
+        self.assertIn('history', data['errors'])
         self.assertNotIn('private', json.dumps(data) + errors.getvalue())
 
     def test_bounds_and_symlink(self):
-        self.state.write_text('x'*4097)
+        self.state.write_text('x' * 4097)
         with self.assertRaises(ValueError):
             DATA['resilience'](NOW)
         self.state.unlink()
-        self.state.symlink_to(self.root/'other')
+        self.state.symlink_to(self.root / 'other')
         with self.assertRaises(OSError):
             DATA['resilience'](NOW)
 

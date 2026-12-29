@@ -34,7 +34,7 @@
     regexp: '^ARGS='
     line: 'ARGS="--web.listen-address={{ pi_target.tailnet_ipv4 }}:9100"'
     backup: true
-  register: metrics_address
+  register: pi_ops_metrics_address
 
 - name: Create node exporter override directory
   ansible.builtin.file:
@@ -52,31 +52,31 @@
       [Service]
       Restart=on-failure
       RestartSec=15s
-  register: metrics_unit
+  register: pi_ops_metrics_unit
 
 - name: Start exporter with the restricted listener
   ansible.builtin.systemd_service:
     name: prometheus-node-exporter
-    state: "{{ 'restarted' if metrics_address.changed or metrics_unit.changed else 'started' }}"
-    daemon_reload: "{{ metrics_unit.changed }}"
+    state: "{{ 'restarted' if pi_ops_metrics_address.changed or pi_ops_metrics_unit.changed else 'started' }}"
+    daemon_reload: "{{ pi_ops_metrics_unit.changed }}"
     enabled: true
 
 - name: Check hardware watchdog
   ansible.builtin.command: cat /sys/class/watchdog/watchdog0/state
-  register: watchdog
+  register: pi_ops_watchdog
   changed_when: false
-  failed_when: watchdog.stdout != 'active'
+  failed_when: pi_ops_watchdog.stdout != 'active'
 
 - name: Check for existing Docker config
   ansible.builtin.stat:
     path: /etc/docker/daemon.json
-  register: daemon_config
+  register: pi_ops_daemon_config
 
 - name: Preserve existing Docker options
   ansible.builtin.slurp:
     src: /etc/docker/daemon.json
-  register: previous
-  when: daemon_config.stat.exists
+  register: pi_ops_previous
+  when: pi_ops_daemon_config.stat.exists
   no_log: true
 
 - name: Validate and stage Docker log limits for the next boot
@@ -85,7 +85,7 @@
     mode: '0600'
     backup: true
     validate: /usr/sbin/dockerd --validate --config-file %s
-    content: "{{ (previous.content | b64decode | from_json if daemon_config.stat.exists else {}) | combine(logging_options) | to_nice_json }}\n"
+    content: "{{ (pi_ops_previous.content | b64decode | from_json if pi_ops_daemon_config.stat.exists else {}) | combine(logging_options) | to_nice_json }}\n"
   vars:
     logging_options:
       log-driver: local
@@ -96,27 +96,27 @@
 
 - name: Read current Pi boot arguments
   ansible.builtin.command: cat /boot/firmware/cmdline.txt
-  register: boot_args
+  register: pi_ops_boot_args
   changed_when: false
 
 - name: Require a single intact kernel command line
   ansible.builtin.assert:
     that:
-      - boot_args.stdout_lines | length == 1
-      - "'root=PARTUUID=' in boot_args.stdout"
-      - "'cgroup_disable=memory' not in boot_args.stdout"
+      - pi_ops_boot_args.stdout_lines | length == 1
+      - "'root=PARTUUID=' in pi_ops_boot_args.stdout"
+      - "'cgroup_disable=memory' not in pi_ops_boot_args.stdout"
 
 # The automatic Ansible backup suffix contains colons, invalid on bootfs.
 - name: Save a FAT-compatible copy before changing boot arguments
   ansible.builtin.command:
     cmd: cp /boot/firmware/cmdline.txt /boot/firmware/cmdline.pre-memory
     creates: /boot/firmware/cmdline.pre-memory
-  when: "'cgroup_enable=memory' not in boot_args.stdout.split()"
+  when: "'cgroup_enable=memory' not in pi_ops_boot_args.stdout.split()"
 
 - name: Enable Docker memory limits on next Pi boot
   ansible.builtin.lineinfile:
     path: /boot/firmware/cmdline.txt
     regexp: '^.*root=PARTUUID=.*$'
-    line: "{{ boot_args.stdout }} cgroup_enable=memory cgroup_memory=1"
+    line: "{{ pi_ops_boot_args.stdout }} cgroup_enable=memory cgroup_memory=1"
     backup: false
-  when: "'cgroup_enable=memory' not in boot_args.stdout.split()"
+  when: "'cgroup_enable=memory' not in pi_ops_boot_args.stdout.split()"

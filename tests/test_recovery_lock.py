@@ -41,12 +41,12 @@ esac
         self.enterContext(patch.dict(restore.__globals__, LOCK_DIR=self.work, RESTIC=str(self.wrapper)))
 
     def command(self, *args, **options):
-        return subprocess.run([self.wrapper, *args], capture_output=True, text=True, timeout=3, **options)
+        return subprocess.run([self.wrapper, *args], capture_output=True, text=True, timeout=3, check=False, **options)
 
     @contextmanager
     def holding(self, program):
         # Run the real lock prefix. Replace the workload with a fake read and a blocking pipe.
-        text, _ = (SCRIPTS / program).read_text().split("restic=(", 1)
+        text = (SCRIPTS / program).read_text().split("restic=(", 1)[0]
         self.assertIn("--acquire-only 9", text)
         text = text.replace("/etc/demo-pi", str(self.work))
         text = text.replace("/usr/local/sbin/demo-restic", str(self.wrapper))
@@ -72,8 +72,8 @@ esac
     def test_manual_verification_excludes_restore(self):
         with self.holding("demo-verify"):
             self.assertEqual(restore(True)[0], "skipped")
-        with patch.object(maintenance["shutil"], "disk_usage", return_value=type("Disk", (), {"free":10**12})()):
-            self.assertEqual(restore(True), ("ok", {"bytes":1, "preflight_only":True}))
+        with patch.object(maintenance["shutil"], "disk_usage", return_value=type("Disk", (), {"free": 10**12})()):
+            self.assertEqual(restore(True), ("ok", {"bytes": 1, "preflight_only": True}))
 
     def test_restore_holds_until_exit_and_releases_on_exception(self):
         def interrupted(dry, fd):

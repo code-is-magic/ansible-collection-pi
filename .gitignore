@@ -1,8 +1,23 @@
+# managed by template-core (each stack ignores its own build output in <stack>/.gitignore)
+.env
+*.rej
+*.orig
+.DS_Store
+.claude/settings.local.json
+# Claude Code's agents work here, each in a git worktree of this repo
+/.claude/worktrees/
+# local-only directories: only their PURPOSE.md is committed
+/logs/*
+!/logs/PURPOSE.md
+/data/*
+!/data/PURPOSE.md
+
+# --- project-specific ---
 .env*
 .build/
 .venv/
 __pycache__/
-.claude/
+
 
 issues/
 profiles/
@@ -17,3 +32,6 @@ profiles/
 
 .collections/
 /dist/
+
+.ansible/
+.cache/

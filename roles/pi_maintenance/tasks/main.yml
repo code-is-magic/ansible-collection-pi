@@ -52,6 +52,7 @@
   changed_when: false
 
 - name: Install Pi maintenance commands
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/demo-maintenance', rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: /usr/local/sbin/demo-maintenance
@@ -66,6 +67,7 @@
   loop: [maintenance, containers, docker-cache, apt-cache]
 
 - name: Install only expected digests without host or project references
+  no_log: true
   ansible.builtin.template:
     src: public-images.json.j2
     dest: /etc/demo-pi/public-images.json
@@ -74,5 +76,5 @@
 
 - name: Record missing initial Docker and APT simulation evidence only
   ansible.builtin.command: /usr/local/sbin/demo-maintenance baseline
-  register: cache_baseline
-  changed_when: "'baseline recorded' in cache_baseline.stdout"
+  register: pi_maintenance_cache_baseline
+  changed_when: "'baseline recorded' in pi_maintenance_cache_baseline.stdout"

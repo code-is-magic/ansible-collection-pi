@@ -1,0 +1,17 @@
+roles/pi_client_metrics/files/demo-client-metrics shebang  # Installed service executable, not an Ansible module. The controller gate checks its interpreter syntax.
+roles/pi_control_pin/files/demo-control-pin shebang  # Installed service executable, not an Ansible module. The controller gate checks its interpreter syntax.
+roles/pi_local/files/demo-health shebang  # Installed service executable, not an Ansible module. The controller gate checks its interpreter syntax.
+roles/pi_local/files/demo-restic shebang  # Installed service executable, not an Ansible module. The controller gate checks its interpreter syntax.
+roles/pi_local/files/demo-snapshot shebang  # Installed service executable, not an Ansible module. The controller gate checks its interpreter syntax.
+roles/pi_local/files/demo-verify shebang  # Installed service executable, not an Ansible module. The controller gate checks its interpreter syntax.
+roles/pi_maintenance/files/demo-maintenance shebang  # Installed service executable, not an Ansible module. The controller gate checks its interpreter syntax.
+roles/pi_ops_evidence/files/demo-ops shebang  # Installed service executable, not an Ansible module. The controller gate checks its interpreter syntax.
+roles/pi_publisher/files/demo-publish-speed shebang  # Installed service executable, not an Ansible module. The controller gate checks its interpreter syntax.
+roles/pi_reliability/files/demo-report shebang  # Installed service executable, not an Ansible module. The controller gate checks its interpreter syntax.
+roles/pi_resilience/files/demo-resilience shebang  # Installed service executable, not an Ansible module. The controller gate checks its interpreter syntax.
+roles/pi_schedule/files/demo-history shebang  # Installed service executable, not an Ansible module. The controller gate checks its interpreter syntax.
+roles/pi_telemetry/files/demo-telemetry shebang  # Installed service executable, not an Ansible module. The controller gate checks its interpreter syntax.
+roles/pi_trends/files/demo-trends shebang  # Installed service executable, not an Ansible module. The controller gate checks its interpreter syntax.
+roles/pi_ui/files/demo-release shebang  # Installed service executable, not an Ansible module. The controller gate checks its interpreter syntax.
+roles/pi_ui/files/demo-ui shebang  # Installed service executable, not an Ansible module. The controller gate checks its interpreter syntax.
+roles/pi_ui/files/demo-ui-data shebang  # Installed service executable, not an Ansible module. The controller gate checks its interpreter syntax.

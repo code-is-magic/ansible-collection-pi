@@ -16,12 +16,12 @@
     - /var/lib/demo-published
     - /var/lib/demo-published/speedtest
     - /etc/systemd/system/demo-speedtest.service.d
-  register: publisher_paths
+  register: pi_publisher_paths
 
 - name: Refuse existing links and untrusted directories
   ansible.builtin.assert:
     that: not item.stat.exists or (item.stat.isdir and item.stat.uid == 0 and item.stat.mode == '0755')
-  loop: "{{ publisher_paths.results }}"
+  loop: "{{ pi_publisher_paths.results }}"
   loop_control:
     label: "{{ item.item }}"
 
@@ -33,7 +33,7 @@
     group: root
     mode: '0755'
     follow: false
-  loop: "{{ publisher_paths.results }}"
+  loop: "{{ pi_publisher_paths.results }}"
   loop_control:
     label: "{{ item.item }}"
 
@@ -47,8 +47,8 @@
 
 - name: Seed the generated copy without running a measurement
   ansible.builtin.command: /usr/local/sbin/demo-publish-speed
-  register: speed_publish
-  changed_when: speed_publish.stdout == 'published'
+  register: pi_publisher_speed_publish
+  changed_when: pi_publisher_speed_publish.stdout == 'published'
 
 - name: Publish only after a successful speed test
   ansible.builtin.copy:
@@ -59,12 +59,13 @@
     content: |
       [Service]
       ExecStartPost=!/usr/local/sbin/demo-publish-speed
-  register: speed_hook
+  register: pi_publisher_speed_hook
 
 - name: Read the drop-in without restarting the test or timer
   ansible.builtin.systemd_service:
     daemon_reload: true
-  when: speed_hook.changed
+  # Load immediately before dependent tasks without flushing unrelated handlers.
+  when: pi_publisher_speed_hook.changed  # noqa: no-handler
 
 - name: Check the resulting speed-test unit
   ansible.builtin.command: systemd-analyze verify demo-speedtest.service

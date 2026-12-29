@@ -16,12 +16,13 @@
     group: root
     mode: '0644'
   loop: [demo-trends.service, demo-health.service.d/trends.conf]
-  register: trends_units
+  register: pi_trends_units
 
 - name: Load the independent trend service without restarting the timer
   ansible.builtin.systemd_service:
     daemon_reload: true
-  when: trends_units.changed
+  # Load immediately before dependent tasks without flushing unrelated handlers.
+  when: pi_trends_units.changed  # noqa: no-handler
 
 - name: Validate trigger and service
   ansible.builtin.command: systemd-analyze verify demo-health.service demo-trends.service

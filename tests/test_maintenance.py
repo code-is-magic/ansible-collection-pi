@@ -47,7 +47,7 @@ class Maintenance(unittest.TestCase):
             'hosts': 'demo-pi', 'gather_facts': False, 'connection': 'local',
             'vars': {'scheduled_jobs': jobs, 'pi_schedule': config, 'pi_target': {'hostname': 'demo-pi'}}, 'tasks': tasks}]))
         result = subprocess.run(['ansible-playbook', '-i', 'demo-pi,', 'check.yml'],
-                                cwd=self.root, capture_output=True, text=True, timeout=60)
+                                cwd=self.root, capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_cache_below_floor(self):
@@ -80,7 +80,7 @@ class Maintenance(unittest.TestCase):
         self.run_cmd.side_effect = ['[]']
         with self.assertRaisesRegex(api.Problem, 'No local'):
             api.restore_locked(False, 9)
-        self.run_cmd.side_effect = [json.dumps([dict(id='a'*64, time='today')]),
+        self.run_cmd.side_effect = [json.dumps([dict(id='a' * 64, time='today')]),
                                     '{"total_size":1}']
         with patch.object(api.shutil, 'disk_usage', return_value=Mock(free=1)):
             with self.assertRaisesRegex(api.Problem, 'Insufficient'):
@@ -90,11 +90,11 @@ class Maintenance(unittest.TestCase):
         def commands(*args, **kwargs):
             self.assertEqual(kwargs['recovery_fd'], 9)
             if args[1] == 'snapshots':
-                return json.dumps([dict(id='b'*64, time='today')])
+                return json.dumps([dict(id='b' * 64, time='today')])
             if args[1] == 'stats':
                 return '{"total_size":1}'
             if args[1] == 'restore':
-                self.assertEqual(args[2], 'b'*64)
+                self.assertEqual(args[2], 'b' * 64)
                 self.assertIn('--verify', args)
                 self.scratch = Path(args[4])
                 self.assertEqual(self.scratch.stat().st_mode & 0o777, 0o700)
@@ -103,7 +103,7 @@ class Maintenance(unittest.TestCase):
         self.run_cmd.side_effect = commands
         original = tempfile.TemporaryDirectory
         with patch.object(api.tempfile, 'TemporaryDirectory', side_effect=lambda **kw: original(dir=self.root)), \
-                patch.object(api.shutil, 'disk_usage', return_value=Mock(free=10*api.GIB)):
+                patch.object(api.shutil, 'disk_usage', return_value=Mock(free=10 * api.GIB)):
             self.assertTrue(api.restore_locked(False, 9)[1]['verified'])
         self.assertFalse(self.scratch.exists())
 
@@ -129,12 +129,12 @@ class Maintenance(unittest.TestCase):
             api.containers(False)
 
     def test_image_states(self):
-        pin = 'sha256:' + '1'*64
+        pin = 'sha256:' + '1' * 64
         pins = json.dumps({'python': pin, 'devcontainer': pin})
         with patch.object(Path, 'read_text', return_value=pins), patch.object(api, 'public_digest') as digest:
             digest.return_value = pin
             self.assertEqual(api.images(False)[0], 'ok')
-            digest.return_value = 'sha256:' + '2'*64
+            digest.return_value = 'sha256:' + '2' * 64
             self.assertEqual(api.images(False)[0], 'review')
             digest.return_value = None
             self.assertEqual(api.images(False)[0], 'failed')
@@ -171,7 +171,6 @@ class Maintenance(unittest.TestCase):
         with patch.object(sys, 'argv', ['maintenance', 'containers', '--dry-run']):
             self.assertEqual(api.main(), 0)
         self.assertEqual(list(self.root.iterdir()), [])
-
 
     def test_baseline_simulates_once_without_replacing_real_evidence(self):
         self.run_cmd.side_effect = ['{"Type":"Build Cache","Reclaimable":"2GB"}',

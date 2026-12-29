@@ -15,10 +15,23 @@ from test_payloads import ALTERNATE
 def task_rows(tasks):
     for task in tasks:
         yield task
-        yield from task_rows(task.get("block", []))
+        for section in ("block", "rescue", "always"):
+            yield from task_rows(task.get(section, []))
 
 
 class RoleInputs(unittest.TestCase):
+    def test_host_scoped_results_belong_to_the_role(self):
+        # Registers and facts survive a role call, including failure paths.
+        for source in (ROOT / "roles").glob("*/tasks/*.yml"):
+            prefix = source.parents[1].name + "_"
+            for task in task_rows(yaml.safe_load(source.read_text())):
+                keys = set(task.get("ansible.builtin.set_fact", {})) - {"cacheable"}
+                if "register" in task:
+                    keys.add(task["register"])
+                for key in keys:
+                    with self.subTest(role=prefix, variable=key):
+                        self.assertTrue(key.startswith(prefix))
+
     def test_staging_order_and_explicit_sources(self):
         sources = controller_sources()
         expected = {
@@ -26,15 +39,15 @@ class RoleInputs(unittest.TestCase):
             "pi_recovery_lock": ["demo-restic", "demo-verify", "demo-snapshot", "demo-maintenance"],
         }
         for role, sequence in expected.items():
-            tasks = yaml.safe_load((ROOT/"roles"/role/"tasks/main.yml").read_text())
+            tasks = yaml.safe_load((ROOT / "roles" / role / "tasks/main.yml").read_text())
             staging = next(task for task in tasks if task.get("ansible.builtin.copy", {}).get("backup"))
             self.assertEqual([item if isinstance(item, str) else item["program"]
                               for item in staging["loop"]], sequence)
-            for name, filename in sources[role+"_sources"].items():
+            for name, filename in sources[role + "_sources"].items():
                 self.assertTrue(Path(filename).is_file())
-                self.assertEqual(Path(filename).name, name if name.startswith("demo-") else "demo-"+name)
+                self.assertEqual(Path(filename).name, name if name.startswith("demo-") else "demo-" + name)
         for kind in ("demo-ui", "demo-ui.service", "demo-ui-backend.socket"):
-            self.assertTrue((Path(sources["pi_backend_ui_src_dir"])/kind).is_file())
+            self.assertTrue((Path(sources["pi_backend_ui_src_dir"]) / kind).is_file())
         for section in ("tasks", "templates"):
             for path in role_sources(section):
                 self.assertNotRegex(path.read_text(), r"role_path[^\n]*\.\./")
@@ -50,12 +63,12 @@ class RoleInputs(unittest.TestCase):
         # Render each role in isolation. A relative sibling lookup must fail here.
         isolated = Path(self.enterContext(tempfile.TemporaryDirectory()))
         checks = []
-        for source in sorted((ROOT/"roles").glob("*/tasks/main.yml")):
+        for source in sorted((ROOT / "roles").glob("*/tasks/main.yml")):
             original = source.parents[1]
-            role = isolated/original.name/"standalone"
+            role = isolated / original.name / "standalone"
             role.mkdir(parents=True)
-            if (original/"files").is_dir():
-                shutil.copytree(original/"files", role/"files", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            if (original / "files").is_dir():
+                shutil.copytree(original / "files", role / "files", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             for task in task_rows(yaml.safe_load(source.read_text())):
                 content = task.get("ansible.builtin.copy", {}).get("content")
                 stdin = task.get("ansible.builtin.command", {})
@@ -78,9 +91,9 @@ class RoleInputs(unittest.TestCase):
         variables = dict(**controller_sources(), pi_target=ALTERNATE, expected=list(expected), paths=expected,
                          pi_schedule_active=["speedtest", "history"], outputs=[])
         with tempfile.TemporaryDirectory() as directory:
-            fixture = Path(directory)/"render.yml"
+            fixture = Path(directory) / "render.yml"
             fixture.write_text(yaml.safe_dump([dict(hosts="localhost", gather_facts=False, vars=variables,
                                                     tasks=checks)]))
             result = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(fixture)],
-                                    cwd=ROOT, text=True, capture_output=True, timeout=45)
+                                    cwd=ROOT, text=True, capture_output=True, timeout=45, check=False)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

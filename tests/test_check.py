@@ -17,7 +17,7 @@ class Gate(unittest.TestCase):
                 check.dependencies(False)
 
     def test_single_inventory_target(self):
-        pi = yaml.safe_load((check.ROOT/"host_vars/demo-pi.yml").read_text())
+        pi = yaml.safe_load((check.ROOT / "host_vars/demo-pi.yml").read_text())
         for hosts in ({}, {"demo-pi": pi, "other": pi},
                       {"demo-pi": dict(pi, ansible_connection="local")},
                       {"demo-pi": dict(pi, ansible_ssh_common_args="")}):

@@ -1,7 +1,9 @@
 ---
 - name: Verify fresh SSH, root access, services and root filesystem headroom
+  args:
+    executable: /bin/bash
   ansible.builtin.shell: |
-    set -eu
+    set -euo pipefail
     test "$(sudo -n id -u)" = 0
     for service in tailscaled ssh docker prometheus-node-exporter apt-daily-upgrade.timer; do
       systemctl is-active --quiet "$service" || { echo "$service not active" >&2; exit 1; }
@@ -20,8 +22,8 @@
   delegate_to: localhost
   vars:
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
-  register: scrape
-  failed_when: scrape.status != 200 or 'node_filesystem_avail_bytes' not in scrape.content
+  register: pi_health_scrape
+  failed_when: pi_health_scrape.status != 200 or 'node_filesystem_avail_bytes' not in pi_health_scrape.content
   no_log: true
 - name: Require a digest-pinned optional health image
   ansible.builtin.assert:

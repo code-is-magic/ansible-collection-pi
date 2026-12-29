@@ -34,11 +34,11 @@
 - name: Compare both live binaries
   ansible.builtin.command: "cmp -s {{ pi_tailscale_stage }}/{{ item.name }} {{ item.path }}"
   loop: "{{ pi_tailscale_binaries }}"
-  register: comparison
-  failed_when: comparison.rc not in [0, 1]
+  register: pi_tailscale_comparison
+  failed_when: pi_tailscale_comparison.rc not in [0, 1]
   changed_when: false
 - name: Guard the remote connection during a real version change
-  when: 1 in (comparison.results | map(attribute='rc') | list)
+  when: 1 in (pi_tailscale_comparison.results | map(attribute='rc') | list)
   block:
     - name: Save known working pair
       ansible.builtin.copy:
@@ -48,6 +48,7 @@
         mode: '0755'
       loop: "{{ pi_tailscale_binaries }}"
     - name: Arm independent rollback
+      changed_when: true
       ansible.builtin.command:
         argv:
           - systemd-run
@@ -67,6 +68,7 @@
         mode: '0755'
       loop: "{{ pi_tailscale_binaries }}"
     - name: Schedule restart locally so SSH can disconnect
+      changed_when: true
       ansible.builtin.command: systemd-run --on-active=2s /usr/bin/systemctl restart tailscaled
     - name: Wait for service restart
       ansible.builtin.pause:
@@ -75,10 +77,10 @@
       ansible.builtin.command: tailscale version --daemon
       vars:
         ansible_ssh_args: -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=5
-      register: live
+      register: pi_tailscale_live
       retries: 5
       delay: 4
-      until: "live.rc == 0 and ('Daemon: ' ~ pi_tailscale_version) in live.stdout"
+      until: "pi_tailscale_live.rc == 0 and ('Daemon: ' ~ pi_tailscale_version) in pi_tailscale_live.stdout"
       changed_when: false
     - name: Disarm rollback after new login
       ansible.builtin.systemd_service:

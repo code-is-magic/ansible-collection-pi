@@ -31,16 +31,19 @@
 
 - name: Derive the image tag from the exact build inputs
   ansible.builtin.set_fact:
-    speedtest_image: "demo-speedtest:{{ ((lookup('file', role_path ~ '/files/image/Dockerfile', rstrip=false) ~ lookup('file', role_path ~ '/files/image/speedtest.py', rstrip=false)) | hash('sha256'))[:16] }}"
+    speedtest_image: >-
+      demo-speedtest:{{ ((lookup('file', role_path ~ '/files/image/Dockerfile', rstrip=false)
+      ~ lookup('file', role_path ~ '/files/image/speedtest.py', rstrip=false)) | hash('sha256'))[:16] }}
 
 - name: Check whether this image exists
   ansible.builtin.command: docker image ls --quiet {{ speedtest_image }}
-  register: available_image
+  register: speedtest_available_image
   changed_when: false
 
 - name: Build on the Pi from the pinned base image
+  changed_when: true
   ansible.builtin.command: docker build --network none --tag {{ speedtest_image }} /opt/demo-speedtest
-  when: not available_image.stdout
+  when: not speedtest_available_image.stdout
 
 - name: Create private persistent results mount
   ansible.builtin.file:

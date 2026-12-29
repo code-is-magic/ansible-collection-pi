@@ -18,9 +18,9 @@ test('help uses distinct actual readings and the closest available replay minute
 test('no reassuring live reply with stale snapshots, missing evidence, monitoring gaps or clock problems',()=>{
   for(const d of [null,{...data,ts:ts-181},{...data,latest:null},{...data,resilience:{clock:{synced:false}}},
     {...data,events:[{kind:'monitor gap',start:ts-60,end:ts+10}]}]) {
-    for(const offset of ['0','60'])assert.match(reply(help(d,offset,ts,false)),/can’t tell/)
+    for(const offset of ['0','60'])assert.match(reply(help(d,offset,ts,false)),/can\u2019t tell/)
   }
-  assert.match(reply(help(data,'60',ts,true)),/can’t tell/)
+  assert.match(reply(help(data,'60',ts,true)),/can\u2019t tell/)
   assert.match(reply(help({...data,latest:{...row,internet_ms:null}},'60',ts,false)),/might have dropped/)
 })
 test('report keeps private fields out and covers complete hour counts and latest UTC dates',()=>{

@@ -11,7 +11,7 @@ def boot_range(image: Path) -> tuple[int, int]:
     if len(mbr) != 512 or mbr[510:] != b'\x55\xaa' or mbr[450] not in (11, 12) or mbr[466] != 0x83:
         raise SystemExit('Expected a Pi FAT32 and Linux partition table')
     start, length, root, sectors = (
-        int.from_bytes(mbr[n:n+4], 'little') * 512 for n in (454, 458, 470, 474))
+        int.from_bytes(mbr[n:n + 4], 'little') * 512 for n in (454, 458, 470, 474))
     end = start + length
     if not (0 < start < end <= root < root + sectors <= image.stat().st_size):
         raise SystemExit('Invalid Pi partition bounds')
@@ -19,7 +19,7 @@ def boot_range(image: Path) -> tuple[int, int]:
 
 
 def check_seed(image: Path):
-    start, _ = boot_range(image)
+    start = boot_range(image)[0]
     with PyFatFS(str(image), offset=start, read_only=True) as fs:
         if not all(fs.isfile(name) and fs.getsize(name) for name in SEEDS):
             raise SystemExit('Incomplete Pi seed')

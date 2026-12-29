@@ -18,7 +18,7 @@
 - name: Detect existing local snapshot repository
   ansible.builtin.stat:
     path: /var/backups/demo-pi/config
-  register: snapshot_repo
+  register: pi_local_snapshot_repo
 
 - name: Generate a private local key for a new repository
   ansible.builtin.shell: |
@@ -28,10 +28,11 @@
     mv /etc/demo-pi/restic.key.new /etc/demo-pi/restic.key
   args:
     creates: /etc/demo-pi/restic.key
-  when: not snapshot_repo.stat.exists
+  when: not pi_local_snapshot_repo.stat.exists
   no_log: true
 
 - name: Deploy local helper programs
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: "/usr/local/sbin/{{ item }}"
@@ -55,15 +56,17 @@
     dest: "/etc/systemd/system/{{ item }}"
     mode: '0644'
   loop: [demo-snapshot.service, demo-health.service]
-  register: units
+  register: pi_local_units
 
 - name: Load systemd units
   ansible.builtin.systemd_service:
     daemon_reload: true
-  when: units.changed
+  # Load immediately before dependent tasks without flushing unrelated handlers.
+  when: pi_local_units.changed  # noqa: no-handler
 
 - name: Take the first snapshot before activating periodic checks
-  ansible.builtin.command: systemctl start demo-snapshot.service
+  # Run the oneshot synchronously and wait for completion.
+  ansible.builtin.command: systemctl start demo-snapshot.service  # noqa: command-instead-of-module
   args:
     creates: /var/backups/demo-pi.last-success
 
@@ -74,5 +77,6 @@
     scheduled_jobs: [snapshot, health, history]
 
 - name: Check health after loading schedules
-  ansible.builtin.command: systemctl start demo-health.service
+  # Run the oneshot synchronously and wait for completion.
+  ansible.builtin.command: systemctl start demo-health.service  # noqa: command-instead-of-module
   changed_when: false

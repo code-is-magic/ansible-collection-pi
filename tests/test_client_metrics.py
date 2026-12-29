@@ -31,7 +31,7 @@ tailscaled_inbound_dropped_packets_total{reason="private-value"} 100
             name, value = sample.split()
             kind = "counter" if name in api["COUNTERS"] else "gauge"
             self.assertEqual(meta, f"# TYPE {name} {kind}")
-            self.assertEqual(int(value), {api["STAMP"]:120, api["HEALTH"]:1}.get(name, 13))
+            self.assertEqual(int(value), {api["STAMP"]: 120, api["HEALTH"]: 1}.get(name, 13))
         for secret in ("private", "relay", "region", "192.", "peer", "direct", "reason"):
             self.assertNotIn(secret, data)
 
@@ -40,17 +40,17 @@ tailscaled_inbound_dropped_packets_total{reason="private-value"} 100
         for value in ("NaN", "-1", "+Inf", "1.1", "2 12345", "4e999"):
             with self.assertRaises(ValueError):
                 render(payload.replace(" 2\n", f" {value}\n"), 50)
-        for bad in ("", payload*2, payload.replace("path=", "peer="), payload.splitlines()[0]):
+        for bad in ("", payload * 2, payload.replace("path=", "peer="), payload.splitlines()[0]):
             with self.assertRaises(ValueError):
                 render(bad, 50)
 
     def test_probe_bounded(self):
         popen = subprocess.Popen
-        for command in (["/bin/sh", "-c", "exit 1"], ["/usr/bin/head","-c","70000","/dev/zero"]):
+        for command in (["/bin/sh", "-c", "exit 1"], ["/usr/bin/head", "-c", "70000", "/dev/zero"]):
             with patch.object(subprocess, "Popen", side_effect=lambda _, **kw: popen(command, **kw)):
                 with self.assertRaises(ValueError):
                     api["probe"]()
-        with patch("select.select", return_value=([],[],[])), \
+        with patch("select.select", return_value=([], [], [])), \
                 patch.object(subprocess, "Popen", side_effect=lambda _, **kw: popen(["/bin/cat"], **kw)):
             with self.assertRaises(TimeoutError):
                 api["probe"]()
@@ -58,8 +58,8 @@ tailscaled_inbound_dropped_packets_total{reason="private-value"} 100
     def test_check_mode_atomic_permissions_and_failure(self):
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch) / "tailscaled.prom"
-            with patch.dict(api["main"].__globals__, OUTPUT=path, probe=lambda:payload):
-                with patch("sys.argv", ["collector","--check"]):
+            with patch.dict(api["main"].__globals__, OUTPUT=path, probe=lambda: payload):
+                with patch("sys.argv", ["collector", "--check"]):
                     self.assertEqual(api["main"](), 0)
                     self.assertFalse(path.exists())
                 with patch("sys.argv", ["collector"]):

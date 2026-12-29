@@ -9,6 +9,7 @@
   changed_when: false
 
 - name: Install the dual transport server without touching the existing worker
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('ansible.builtin.file', pi_backend_ui_src_dir ~ '/demo-ui', rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: /usr/local/sbin/demo-ui
@@ -16,7 +17,7 @@
     group: root
     mode: '0755'
     validate: /usr/bin/python3 -I -m ast %s
-  register: backend_program
+  register: pi_backend_program
 
 - name: Install the parallel dashboard backend units
   ansible.builtin.copy:
@@ -26,7 +27,7 @@
     group: root
     mode: '0644'
   loop: [demo-ui-backend.socket, demo-ui.service]
-  register: backend_units
+  register: pi_backend_units
 
 - name: Verify the backend socket and service
   ansible.builtin.command: systemd-analyze verify demo-ui-backend.socket demo-ui-backend.service
@@ -37,7 +38,7 @@
     name: demo-ui-backend.service
     daemon_reload: true
     state: stopped
-  when: backend_program.changed or backend_units.changed
+  when: pi_backend_program.changed or pi_backend_units.changed
 
 - name: Keep the Unix socket directory available before Compose startup
   ansible.builtin.systemd_service:

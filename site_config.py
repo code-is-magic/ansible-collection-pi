@@ -18,7 +18,7 @@ class PiProfile:
     def __post_init__(self):
         Target.parse(asdict(self.target))
         if (len(self.ssh_public_keys) != 2
-                or any(not isinstance(name,str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*[.]pub", name)
+                or any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*[.]pub", name)
                        for name in self.ssh_public_keys)
                 or len(set(self.ssh_public_keys)) != 2
                 or not re.fullmatch("[A-Z]{2}", self.wifi_country)):

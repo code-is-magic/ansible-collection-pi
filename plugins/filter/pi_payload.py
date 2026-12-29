@@ -7,7 +7,14 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-PRIVATE = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+# Canonical RFC allocations, expressed as (network octets, prefix length).
+# is_private would also accept loopback and documentation ranges for the bridge.
+PRIVATE = (
+    IPv4Network((bytes([10, 0, 0, 0]), 8)),
+    IPv4Network((bytes([172, 16, 0, 0]), 12)),
+    IPv4Network((bytes([192, 168, 0, 0]), 16)),
+)
+SHARED = IPv4Network((bytes([100, 64, 0, 0]), 10))  # RFC 6598 shared address space
 TOKEN = re.compile(r"@@pi\.([a-z_0-9]+)@@")
 
 
@@ -63,7 +70,7 @@ class Target:
             members = {IPv4Address(raw[key]) for key in ("bridge_gateway", "bridge_proxy", "bridge_files")}
         except ValueError:
             raise ValueError("Invalid pi_target IPv4 address or subnet") from None
-        require(tail in IPv4Network("100.64.0.0/10"), "tailnet_ipv4")
+        require(tail in SHARED, "tailnet_ipv4")
         example = (target.hostname, target.control_hostname, str(control)) in {
             ("sample-pi", "control.example", "203.0.113.23"),
             ("fixture-pi", "control.example", "203.0.113.23"),
@@ -72,7 +79,7 @@ class Target:
         require((control.is_global and not control.is_multicast) or example, "control_ipv4")
         require(str(bridge) == target.bridge_subnet and any(bridge.subnet_of(net) for net in PRIVATE), "bridge_subnet")
         require(len(members) == 3 and all(ip in bridge and ip not in (bridge.network_address, bridge.broadcast_address)
-                                           for ip in members), "bridge members")
+                                          for ip in members), "bridge members")
         return target
 
 
@@ -93,6 +100,9 @@ def pi_render(source, raw):
         require(key in values, "payload token")
         return values[key]
 
+    # Quoted network markers keep the Compose source valid YAML. Emit the
+    # validated IPv4 values in the original scalar form on the device.
+    source = re.sub(r'(?m)^( +(?:- )?(?:ipv4_address|subnet|gateway): )"(@@pi[.]bridge_[a-z]+@@)"$', r'\1\2', source)
     result = TOKEN.sub(substitute, source)
     require("@@pi" not in result, "unresolved payload token")
     return result

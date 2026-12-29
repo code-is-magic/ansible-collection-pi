@@ -30,6 +30,7 @@
     validate: /bin/sh -n %s
 
 - name: Stage edge units
+  no_log: true
   ansible.builtin.copy:
     content: "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ item, rstrip=false) | code_is_magic.pi.pi_render(pi_target) }}"
     dest: "/etc/systemd/system/{{ item }}"
@@ -47,20 +48,22 @@
   changed_when: false
 
 - name: Detect an already completed cutover
-  ansible.builtin.command: systemctl is-enabled demo-edge.socket
-  register: edge_state
+  # Read the exact systemd result without changing the unit.
+  ansible.builtin.command: systemctl is-enabled demo-edge.socket  # noqa: command-instead-of-module
+  register: pi_edge_state
   changed_when: false
-  failed_when: edge_state.stdout not in ['enabled', 'disabled']
+  failed_when: pi_edge_state.stdout not in ['enabled', 'disabled']
 
 - name: Change only the HTTP listener and validate through the Mac tailnet
   block:
     - name: Arm local failback then transfer port 80 to the interface-bound socket
       ansible.builtin.command: /usr/local/sbin/demo-edge-control switch
-      when: edge_state.stdout == 'disabled'
+      when: pi_edge_state.stdout == 'disabled'
       changed_when: true
 
     - name: Check enabled listener
-      ansible.builtin.command: systemctl is-active demo-edge.socket
+      # Read the exact systemd result without changing the unit.
+      ansible.builtin.command: systemctl is-active demo-edge.socket  # noqa: command-instead-of-module
       changed_when: false
 
     - name: Confirm remote UI and exact GET and HEAD routes with host isolation
@@ -76,12 +79,12 @@
 
     - name: Make the verified change persistent and cancel the failback
       ansible.builtin.command: /usr/local/sbin/demo-edge-control confirm
-      when: edge_state.stdout == 'disabled'
+      when: pi_edge_state.stdout == 'disabled'
       changed_when: true
   rescue:
     - name: Restore direct dashboard serving for an incomplete switch
       ansible.builtin.command: /usr/local/sbin/demo-edge-control rollback
-      when: edge_state.stdout == 'disabled'
+      when: pi_edge_state.stdout == 'disabled'
       changed_when: true
     - name: Report failed cutover or post-deployment verification
       ansible.builtin.fail:

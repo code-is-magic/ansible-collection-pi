@@ -40,7 +40,7 @@ def main():
     for host in (IP, FQDN, '@@pi.hostname@@'):
         require(b'@@pi.hostname@@' in fetch(IP, host, '/'), host)
         status = json.loads(fetch(IP, host, '/api/status'))
-        require(type(status.get('ts')) is int and status.get('timers'), 'UI status')
+        require(isinstance(status.get('ts'), int) and not isinstance(status['ts'], bool) and status.get('timers'), 'UI status')
     validate_speed(fetch(IP, FQDN, RESULT))
     require(b'node_filesystem_avail_bytes' in fetch(IP, FQDN, '/metrics'), 'metrics')
     for path in (RESULT, '/metrics'):
